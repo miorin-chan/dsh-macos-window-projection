@@ -8,11 +8,18 @@ let registration: {
     apply: (ctx: unknown, options?: unknown) => void
     __test: {
       APPS_STORAGE_KEY: string
+      PREFERENCES_STORAGE_KEY: string
       createAppStore: (storage?: Storage) => {
         getSnapshot(): readonly { id: string; bundleId: string; displayName: string }[]
         add(app: unknown): { added: boolean; reason?: string }
         remove(id: string): void
         reset(): void
+      }
+      createPreferencesStore: (storage?: Storage) => {
+        getSnapshot(): { autoFocusOnHover: boolean }
+        subscribe(listener: () => void): () => void
+        setAutoFocusOnHover(enabled: boolean): void
+        sync(): void
       }
     }
   }
@@ -45,8 +52,12 @@ const plugin = registration!.factory((id) => {
     return {
       Button: () => null,
       Input: () => null,
+      Switch: () => null,
+      Tag: () => null,
+      IconCheckOutlineRegular: () => null,
       IconPlusOutlineRegular: () => null,
       IconRefreshOutlineRegular: () => null,
+      IconSettingsOutlineRegular: () => null,
       IconTrashOutlineRegular: () => null,
     }
   }
@@ -143,6 +154,21 @@ test('registers detail settings, dynamic per-app sidebar launchers, handles remo
   const { ctx, effects, locales, slots, selectedPanels, setActivePanel } = fakeContext('zh')
   const detachedCalls: unknown[] = []
   const fakeApi = {
+    status: async () => ({
+      supported: true,
+      platform: 'darwin',
+      state: 'idle',
+      permissions: { accessibility: true, screenRecording: false },
+      dshPid: 1000,
+      dshWindowFound: true,
+      session: null,
+      minSize: null,
+      previewFrame: null,
+      lastError: null,
+    }),
+    subscribe: () => () => {},
+    requestPermissions: async () => ({}),
+    setOptions: async () => ({ ok: true }),
     detach: async (arg: unknown) => {
       detachedCalls.push(arg)
       return {}
@@ -214,4 +240,37 @@ test('registers detail settings, dynamic per-app sidebar launchers, handles remo
 
   for (const effect of storeCtx.effects) effect.dispose()
   assert.equal(detachedCalls.length, 0)
+})
+
+test('preferences store defaults hover focus on, persists toggles, and falls back safely', () => {
+  const storage = makeMemoryStorage()
+  const store = plugin.__test.createPreferencesStore(storage)
+  assert.equal(store.getSnapshot().autoFocusOnHover, true)
+
+  let notifications = 0
+  const unsub = store.subscribe(() => {
+    notifications += 1
+  })
+  store.setAutoFocusOnHover(false)
+  assert.equal(store.getSnapshot().autoFocusOnHover, false)
+  assert.equal(notifications, 1)
+  assert.equal(storage.getItem(plugin.__test.PREFERENCES_STORAGE_KEY), JSON.stringify({ autoFocusOnHover: false }))
+
+  // Setting the same value is a no-op
+  store.setAutoFocusOnHover(false)
+  assert.equal(notifications, 1)
+
+  // New instance reads persisted toggle and syncs external updates
+  const second = plugin.__test.createPreferencesStore(storage)
+  assert.equal(second.getSnapshot().autoFocusOnHover, false)
+  store.setAutoFocusOnHover(true)
+  second.sync()
+  assert.equal(second.getSnapshot().autoFocusOnHover, true)
+
+  // Corrupted storage falls back safely to default true
+  storage.setItem(plugin.__test.PREFERENCES_STORAGE_KEY, '{not-json')
+  second.sync()
+  assert.equal(second.getSnapshot().autoFocusOnHover, true)
+
+  unsub()
 })

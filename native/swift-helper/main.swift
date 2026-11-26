@@ -504,6 +504,38 @@ private func findDshApplication(hintPid: pid_t?) -> NSRunningApplication? {
   return running.first(where: { $0.isActive }) ?? running.first
 }
 
+private func currentPointerLocationQuartz() -> CGPoint? {
+  CGEvent(source: nil)?.location
+}
+
+private func anyMouseButtonPressed() -> Bool {
+  CGEventSource.buttonState(.combinedSessionState, button: .left)
+    || CGEventSource.buttonState(.combinedSessionState, button: .right)
+    || CGEventSource.buttonState(.combinedSessionState, button: .center)
+}
+
+private func topmostWindowAt(_ point: CGPoint) -> (pid: pid_t, layer: Int)? {
+  let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+  guard let infoList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
+    return nil
+  }
+  for entry in infoList {
+    if let alpha = (entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue, alpha <= 0.01 {
+      continue
+    }
+    guard let ownerPid = entry[kCGWindowOwnerPID as String] as? pid_t,
+          let layer = entry[kCGWindowLayer as String] as? Int,
+          layer >= 0, layer < 1000,
+          let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
+          let bounds = CGRect(dictionaryRepresentation: boundsDict),
+          bounds.width > 1, bounds.height > 1,
+          bounds.contains(point)
+    else { continue }
+    return (ownerPid, layer)
+  }
+  return nil
+}
+
 // MARK: - Models
 
 private struct SlotRect {
@@ -553,12 +585,22 @@ final class ProjectionCoordinator: @unchecked Sendable {
   private var viewportHeight: Double?
 
   private var lastWrittenFrame: CGRect?
+  private var lastTargetBounds: CGRect?
   private var suppressEchoUntil: DispatchTime = .now()
   private var pendingSyncWork: DispatchWorkItem?
   private var pendingSnapBackWork: DispatchWorkItem?
   private var lastPreviewAt: Date = .distantPast
   private var previewInFlight = false
   private var permissionTimer: DispatchSourceTimer?
+  private var permissionPollKind: String = "accessibility"
+  private var permissionPollDeadline: Date = .distantPast
+
+  private var autoFocusOnHover: Bool = true
+  private var pointerMonitorTimer: DispatchSourceTimer?
+  private var hoverDshSince: DispatchTime?
+  private var lastPointerLocation: CGPoint?
+  private var lastPointerSampleTime: DispatchTime?
+  private var hoverCooldownUntil: DispatchTime = .now()
 
   func start() {
     let parentPid = getppid()
@@ -632,6 +674,13 @@ final class ProjectionCoordinator: @unchecked Sendable {
     case "detach":
       handleDetach(reqId: reqId, params: params)
 
+    case "setOptions":
+      if let enabled = params["autoFocusOnHover"] as? Bool {
+        autoFocusOnHover = enabled
+        updatePointerMonitor()
+      }
+      emitResponse(id: reqId, result: ["ok": true, "autoFocusOnHover": autoFocusOnHover])
+
     default:
       emitResponse(id: reqId, error: ["code": -32601, "message": "Unknown method: \(method)"])
     }
@@ -701,22 +750,37 @@ final class ProjectionCoordinator: @unchecked Sendable {
         }
       }
     }
-    startPermissionPolling()
+    startPermissionPolling(kind: kind)
   }
 
-  private func startPermissionPolling() {
+  private func startPermissionPolling(kind: String = "accessibility") {
+    permissionPollKind = kind
+    permissionPollDeadline = Date().addingTimeInterval(60)
     guard permissionTimer == nil else { return }
     let timer = DispatchSource.makeTimerSource(queue: axQueue)
     timer.schedule(deadline: .now() + .milliseconds(800), repeating: .milliseconds(800))
     timer.setEventHandler { [weak self] in
       guard let self else { return }
       let trusted = AXIsProcessTrusted()
+      let screenGranted = CGPreflightScreenCaptureAccess()
       emitEvent("permissionStatus", params: self.currentPermissionPayload())
-      if trusted {
+      if self.permissionPollKind == "screenRecording" {
+        if trusted && self.state == .permissionRequired {
+          self.transition(to: .idle)
+        }
+        if screenGranted {
+          self.stopPermissionPolling()
+          return
+        }
+      } else if trusted {
         self.stopPermissionPolling()
         if self.state == .permissionRequired {
           self.transition(to: .idle)
         }
+        return
+      }
+      if Date() >= self.permissionPollDeadline {
+        self.stopPermissionPolling()
       }
     }
     timer.resume()
@@ -757,7 +821,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
   private func handleAttach(reqId: Any?, params: [String: Any]) {
     guard AXIsProcessTrusted() else {
       transition(to: .permissionRequired)
-      startPermissionPolling()
+      startPermissionPolling(kind: "accessibility")
       emitEvent("permissionStatus", params: currentPermissionPayload())
       emitResponse(id: reqId, result: currentStatusPayload())
       return
@@ -769,6 +833,11 @@ final class ProjectionCoordinator: @unchecked Sendable {
     cleanupTargetObserver()
     cleanupDshObserver()
     lastWrittenFrame = nil
+    lastTargetBounds = nil
+
+    if let hover = params["autoFocusOnHover"] as? Bool {
+      autoFocusOnHover = hover
+    }
 
     if let sid = params["sessionId"] as? String, !sid.isEmpty {
       sessionId = sid
@@ -1070,6 +1139,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
         ])
       }
     }
+    lastTargetBounds = axFrame(targetWin) ?? desiredRect
   }
 
   // MARK: - Focus / Suspend / Detach
@@ -1106,7 +1176,119 @@ final class ProjectionCoordinator: @unchecked Sendable {
     }
     _ = AXUIElementSetAttributeValue(targetApp, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     _ = AXUIElementPerformAction(targetWin, kAXRaiseAction as CFString)
+    hoverCooldownUntil = .now() + .milliseconds(220)
     transition(to: .liveAttached)
+  }
+
+  private func activateDshWindow() {
+    guard let dshApp = dshAppElement, let dshWin = dshWindow else { return }
+    let err = AXUIElementSetAttributeValue(dshApp, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    if err != .success, let dshPid {
+      DispatchQueue.main.async {
+        NSRunningApplication(processIdentifier: dshPid)?.activate()
+      }
+    }
+    _ = AXUIElementPerformAction(dshWin, kAXRaiseAction as CFString)
+    if state != .hostActive {
+      transition(to: .hostActive)
+    }
+    schedulePreviewCapture(immediate: true)
+  }
+
+  private func updatePointerMonitor() {
+    guard autoFocusOnHover,
+          state == .liveAttached,
+          dshPid != nil,
+          targetWindow != nil
+    else {
+      stopPointerMonitor()
+      return
+    }
+    guard pointerMonitorTimer == nil else { return }
+    let timer = DispatchSource.makeTimerSource(queue: axQueue)
+    timer.schedule(deadline: .now() + .milliseconds(16), repeating: .milliseconds(16), leeway: .milliseconds(4))
+    timer.setEventHandler { [weak self] in
+      self?.pollPointerForHostPreActivation()
+    }
+    timer.resume()
+    pointerMonitorTimer = timer
+  }
+
+  private func stopPointerMonitor() {
+    pointerMonitorTimer?.cancel()
+    pointerMonitorTimer = nil
+    hoverDshSince = nil
+    lastPointerLocation = nil
+    lastPointerSampleTime = nil
+  }
+
+  private func pollPointerForHostPreActivation() {
+    guard autoFocusOnHover,
+          state == .liveAttached,
+          let dshPid,
+          dshAppElement != nil,
+          dshWindow != nil,
+          AXIsProcessTrusted()
+    else {
+      hoverDshSince = nil
+      return
+    }
+
+    let now = DispatchTime.now()
+    guard now >= hoverCooldownUntil else {
+      hoverDshSince = nil
+      return
+    }
+
+    if anyMouseButtonPressed() {
+      hoverDshSince = nil
+      return
+    }
+
+    guard let point = currentPointerLocationQuartz() else {
+      hoverDshSince = nil
+      return
+    }
+
+    var vy = 0.0
+    if let prev = lastPointerLocation, let prevTime = lastPointerSampleTime {
+      let dt = Double(now.uptimeNanoseconds - prevTime.uptimeNanoseconds) / 1_000_000_000.0
+      if dt > 0.001 && dt < 0.25 {
+        vy = Double(point.y - prev.y) / dt
+      }
+    }
+    lastPointerLocation = point
+    lastPointerSampleTime = now
+
+    if let tb = lastTargetBounds, tb.width > 12, tb.height > 12, tb.insetBy(dx: 4, dy: 4).contains(point) {
+      hoverDshSince = nil
+      return
+    }
+
+    guard let hit = topmostWindowAt(point), hit.pid == dshPid, hit.layer == 0 else {
+      hoverDshSince = nil
+      return
+    }
+
+    let inTopBand = lastTargetBounds.map {
+      point.y < $0.minY && point.x >= $0.minX - 16 && point.x <= $0.maxX + 16
+    } ?? false
+    if inTopBand && vy < -220.0 {
+      hoverDshSince = nil
+      return
+    }
+
+    let requiredDwellMs = inTopBand ? 100.0 : 32.0
+    guard let since = hoverDshSince else {
+      hoverDshSince = now
+      return
+    }
+    let elapsedMs = Double(now.uptimeNanoseconds - since.uptimeNanoseconds) / 1_000_000.0
+    guard elapsedMs >= requiredDwellMs else { return }
+
+    hoverDshSince = nil
+    hoverCooldownUntil = now + .milliseconds(220)
+    activateDshWindow()
   }
 
   private func handleSuspend(reqId: Any?, params: [String: Any]) {
@@ -1129,12 +1311,14 @@ final class ProjectionCoordinator: @unchecked Sendable {
     }
     pendingSyncWork?.cancel()
     pendingSnapBackWork?.cancel()
+    stopPointerMonitor()
     cleanupObservers()
     targetPid = nil
     targetAppElement = nil
     targetWindow = nil
     targetWindowId = nil
     lastWrittenFrame = nil
+    lastTargetBounds = nil
     transition(to: .detached)
     emitResponse(id: reqId, result: currentStatusPayload())
   }
@@ -1260,6 +1444,8 @@ final class ProjectionCoordinator: @unchecked Sendable {
           let current = axFrame(targetWin)
     else { return }
 
+    lastTargetBounds = current
+
     let delta = abs(current.origin.x - last.origin.x)
       + abs(current.origin.y - last.origin.y)
       + abs(current.width - last.width)
@@ -1363,11 +1549,13 @@ final class ProjectionCoordinator: @unchecked Sendable {
 
   private func transition(to next: ProjectionState) {
     state = next
+    updatePointerMonitor()
     emitEvent("stateChanged", params: currentStatusPayload())
   }
 
   private func emitError(_ code: String, _ message: String) {
     state = .error
+    updatePointerMonitor()
     emitEvent("error", params: [
       "sessionId": sessionId,
       "code": code,

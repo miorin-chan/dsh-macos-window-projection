@@ -13,6 +13,7 @@ import {
   isLocalDesktopRequest,
   parseConnectRequest,
   parseFocusRequest,
+  parseOptionsRequest,
   parsePermissionActionRequest,
   parseResolveAppRequest,
   parseSessionActionRequest,
@@ -213,6 +214,18 @@ export function createRouteHandlers(bridge: HelperBridge) {
         return errorResponse('permission-failed', error instanceof Error ? error.message : String(error), 500)
       }
     },
+
+    async options(request: Request): Promise<Response> {
+      const raw = await readJsonBody(request)
+      if (!raw.ok) return errorResponse('invalid-json', 'Request body must be valid JSON.', 400)
+      const parsed = parseOptionsRequest(raw.value)
+      if (!parsed) return errorResponse('invalid-request', 'Expected boolean autoFocusOnHover option.', 400)
+      try {
+        return jsonResponse(await bridge.setOptions(parsed))
+      } catch (error) {
+        return errorResponse('options-failed', error instanceof Error ? error.message : String(error), 500)
+      }
+    },
   }
 }
 
@@ -238,6 +251,7 @@ export function apply(ctx: Context, config?: HostConfig, deps: HostRouteDependen
     { path: '/api/window-projection.suspend', method: 'POST', handle: (req) => handlers.suspend(req) },
     { path: '/api/window-projection.detach', method: 'POST', handle: (req) => handlers.detach(req) },
     { path: '/api/window-projection.request-permissions', method: 'POST', handle: (req) => handlers.requestPermissions(req) },
+    { path: '/api/window-projection.options', method: 'POST', handle: (req) => handlers.options(req) },
   ]
 
   for (const route of routes) {

@@ -22,6 +22,10 @@ import { APPS_STORAGE_KEY, createAppStore, type AppStore } from './app-store.js'
 import { ExternalAppPage } from './ExternalAppPage.js'
 import { ExternalAppPanelIcon } from './ExternalAppPanelIcon.js'
 import { LABELS, type ExternalAppLocaleKey } from './locales.js'
+import {
+  createPreferencesStore,
+  PREFERENCES_STORAGE_KEY,
+} from './preferences.js'
 
 export const NS = 'dsh-window-projection'
 export const BUNDLE_ID = '@miorin/dsh-window-projection'
@@ -75,6 +79,7 @@ function isDarwinDesktop(): boolean {
 export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
   const storage = readableStorage(options.storage)
   const store = createAppStore(storage)
+  const preferences = createPreferencesStore(storage)
   const api = options.api ?? createWindowProjectionApi()
 
   ctx.effect(() => ctx.locale.register(NS, LABELS), `${NS}: locale`)
@@ -86,7 +91,7 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
       key: BUNDLE_ID,
       locale: NS,
     }, (props: PropsRuntime<typeof CONFIG_SLOT> & PropsLocale<typeof NS>) =>
-      createElement(AppListSettings, { ...props, store, api }))),
+      createElement(AppListSettings, { ...props, store, preferences, api }))),
     `${NS}: settings`,
   )
 
@@ -95,6 +100,12 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
       const onStorage = (event: StorageEvent) => {
         if (event.key === APPS_STORAGE_KEY || event.key === null) {
           store.sync()
+        }
+        if (event.key === PREFERENCES_STORAGE_KEY || event.key === null) {
+          preferences.sync()
+          if (isDarwinDesktop()) {
+            void api.setOptions(preferences.getSnapshot()).catch(() => {})
+          }
         }
       }
       window.addEventListener('storage', onStorage)
@@ -114,7 +125,7 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
         key: panelId,
         locale: NS,
       }, (props: PropsRuntime<'main'> & PropsLocale<typeof NS>) =>
-        createElement(ExternalAppPage, { ...props, app })))
+        createElement(ExternalAppPage, { ...props, app, preferences, api })))
 
       const disposeSidebar = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
         name: 'sidebar.panellist',
@@ -212,4 +223,6 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
 export const __test = {
   APPS_STORAGE_KEY,
   createAppStore,
+  PREFERENCES_STORAGE_KEY,
+  createPreferencesStore,
 }

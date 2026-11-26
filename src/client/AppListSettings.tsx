@@ -1,36 +1,45 @@
 /**
  * Plugin detail configuration view (`plugins.bundle.config`) allowing users
- * to look up macOS applications by Spotlight name and maintain the list of
- * apps exposed as top-left sidebar launchers.
+ * to request macOS permissions, configure bidirectional hover-to-focus, look up
+ * macOS applications by Spotlight name, and maintain sidebar launchers.
  */
 
-import { useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import {
   Button,
+  IconCheckOutlineRegular,
   IconPlusOutlineRegular,
   IconRefreshOutlineRegular,
+  IconSettingsOutlineRegular,
   IconTrashOutlineRegular,
   Input,
+  Switch,
+  Tag,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import type { WindowProjectionApi } from './api.js'
+import type { PermissionStatus } from '../lib/protocol.js'
+import { ProjectionApiError, type WindowProjectionApi } from './api.js'
 import type { AppStore } from './app-store.js'
 import type { ExternalAppLocaleKey } from './locales.js'
+import type { PreferencesStore } from './preferences.js'
 
 const SETTINGS_CSS = `
 .dsh-wp-cfg {
   container-type: inline-size;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 20px;
   min-width: 0;
   color: var(--dsw-alias-label-primary);
 }
 
-[data-dsh-aggregate-member] .dsh-wp-cfg-head {
-  display: none;
+.dsh-wp-cfg-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
 }
 
 .dsh-wp-cfg-head {
@@ -84,6 +93,13 @@ const SETTINGS_CSS = `
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+}
+
+.dsh-wp-cfg-label-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .dsh-wp-cfg-label {
@@ -170,7 +186,7 @@ const SETTINGS_CSS = `
   .dsh-wp-cfg-empty {
     flex-wrap: wrap;
   }
-  .dsh-wp-cfg-row:not(.dsh-wp-cfg-add-row) > .dsh-wp-cfg-control {
+  .dsh-wp-cfg-app-row > .dsh-wp-cfg-control {
     padding-left: 32px;
   }
 }
@@ -184,6 +200,7 @@ const SETTINGS_CSS = `
 
 export type AppListSettingsProps = PropsRuntime<'plugins.bundle.config'> & PropsLocale<'dsh-window-projection'> & {
   readonly store: AppStore
+  readonly preferences: PreferencesStore
   readonly api: WindowProjectionApi
 }
 
@@ -200,14 +217,82 @@ export function AppListSettings({
   view,
   t,
   store,
+  preferences,
   api,
 }: AppListSettingsProps): ReactNode {
   const apps = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
+  const prefs = useSyncExternalStore(preferences.subscribe, preferences.getSnapshot, preferences.getSnapshot)
   const [query, setQuery] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [errorText, setErrorText] = useState<string | null>(null)
+  const [permissions, setPermissions] = useState<PermissionStatus | null>(null)
+  const [desktopSupported, setDesktopSupported] = useState(true)
+  const [loadingPerms, setLoadingPerms] = useState(false)
+  const [requestingKind, setRequestingKind] = useState<'accessibility' | 'screenRecording' | null>(null)
+
+  const refreshPermissions = useCallback(async (signal?: AbortSignal) => {
+    setLoadingPerms(true)
+    try {
+      const snap = await api.status(signal)
+      setDesktopSupported(snap.supported)
+      setPermissions(snap.permissions)
+    } catch (error) {
+      if (error instanceof ProjectionApiError && error.status === 403) {
+        setDesktopSupported(false)
+      }
+    } finally {
+      setLoadingPerms(false)
+    }
+  }, [api])
+
+  useEffect(() => {
+    if (view !== 'page') return
+    let active = true
+    const controller = new AbortController()
+    void refreshPermissions(controller.signal)
+
+    const unsubscribe = typeof api.subscribe === 'function'
+      ? api.subscribe((snap) => {
+        if (!active) return
+        setDesktopSupported(snap.supported)
+        setPermissions(snap.permissions)
+      })
+      : () => {}
+
+    const onWindowFocus = () => {
+      if (active) void refreshPermissions()
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', onWindowFocus)
+    }
+
+    return () => {
+      active = false
+      controller.abort()
+      unsubscribe()
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', onWindowFocus)
+      }
+    }
+  }, [api, refreshPermissions, view])
 
   if (view !== 'page') return null
+
+  const handleRequestPermission = async (kind: 'accessibility' | 'screenRecording') => {
+    if (requestingKind !== null) return
+    setRequestingKind(kind)
+    try {
+      const snap = await api.requestPermissions(kind)
+      setDesktopSupported(snap.supported)
+      setPermissions(snap.permissions)
+    } catch (error) {
+      if (error instanceof ProjectionApiError && error.status === 403) {
+        setDesktopSupported(false)
+      }
+    } finally {
+      setRequestingKind(null)
+    }
+  }
 
   const handleAdd = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -242,108 +327,214 @@ export function AppListSettings({
     }
   }
 
+  const axGranted = permissions?.accessibility === true
+  const screenGranted = permissions?.screenRecording === true
+
   return (
     <div className="dsh-wp-cfg" data-dsh-window-projection-settings="">
       <style>{SETTINGS_CSS}</style>
-      <div className="dsh-wp-cfg-head">
-        <h4 className="dsh-wp-cfg-heading">{t('settingTitle')}</h4>
-        {apps.length > 0 && (
-          <Button
-            variant="outline"
-            size="sm"
-            icon={<IconRefreshOutlineRegular size={13} />}
-            onClick={() => {
-              setErrorText(null)
-              store.reset()
-            }}
-          >
-            {t('settingReset')}
-          </Button>
-        )}
-      </div>
 
-      <div className="dsh-wp-cfg-list">
-        <div className="dsh-wp-cfg-row dsh-wp-cfg-add-row">
-          <div className="dsh-wp-cfg-copy">
-            <span className="dsh-wp-cfg-label">{t('settingInputLabel')}</span>
-            <p className="dsh-wp-cfg-desc">{t('settingInputDesc')}</p>
-          </div>
-          <form className="dsh-wp-cfg-form" onSubmit={(e) => { void handleAdd(e) }}>
-            <div className="dsh-wp-cfg-input-wrap">
-              <Input
-                value={query}
-                disabled={submitting}
-                aria-label={t('settingInputLabel')}
-                aria-invalid={errorText !== null ? 'true' : undefined}
-                placeholder={t('settingPlaceholder')}
-                onChange={(e) => {
-                  setQuery(e.target.value)
-                  if (errorText !== null) setErrorText(null)
-                }}
-              />
-            </div>
-            <div className="dsh-wp-cfg-control">
-              <Button
-                type="submit"
-                variant="outline"
-                size="sm"
-                icon={<IconPlusOutlineRegular size={13} />}
-                disabled={submitting || query.trim() === ''}
-              >
-                {submitting ? t('settingAdding') : t('settingAdd')}
-              </Button>
-            </div>
-          </form>
-          {errorText !== null && <p className="dsh-wp-cfg-error">{errorText}</p>}
+      <section className="dsh-wp-cfg-section" data-dsh-wp-permissions="">
+        <div className="dsh-wp-cfg-head">
+          <h4 className="dsh-wp-cfg-heading">{t('settingPermissionsTitle')}</h4>
+          {desktopSupported && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={loadingPerms}
+              icon={<IconRefreshOutlineRegular size={13} />}
+              onClick={() => { void refreshPermissions() }}
+            >
+              {t('settingRefreshStatus')}
+            </Button>
+          )}
         </div>
 
-        {apps.length === 0 ? (
-          <div className="dsh-wp-cfg-empty">
-            <p className="dsh-wp-cfg-desc">{t('settingEmpty')}</p>
-            <div className="dsh-wp-cfg-control">
-              <Button
-                variant="outline"
-                size="sm"
-                icon={<IconRefreshOutlineRegular size={13} />}
-                onClick={() => {
-                  setErrorText(null)
-                  store.reset()
-                }}
-              >
-                {t('settingReset')}
-              </Button>
-            </div>
-          </div>
+        {!desktopSupported ? (
+          <p className="dsh-wp-cfg-desc">{t('settingPermDesktopOnly')}</p>
         ) : (
-          apps.map((app) => (
-            <div key={app.id} className="dsh-wp-cfg-row" data-dsh-wp-app={app.bundleId}>
-              {app.iconDataUrl !== undefined ? (
-                <img className="dsh-wp-cfg-app-icon" src={app.iconDataUrl} alt="" draggable={false} />
-              ) : (
-                <DefaultAppGlyph />
-              )}
+          <div className="dsh-wp-cfg-list">
+            <div className="dsh-wp-cfg-row" data-dsh-wp-perm="accessibility">
               <div className="dsh-wp-cfg-copy">
-                <span className="dsh-wp-cfg-label">{app.displayName}</span>
-                <p className="dsh-wp-cfg-desc">{app.bundleId} · {app.appPath}</p>
+                <div className="dsh-wp-cfg-label-row">
+                  <span className="dsh-wp-cfg-label">{t('settingAxLabel')}</span>
+                  {permissions !== null && (
+                    <Tag tone={axGranted ? 'success' : 'warning'}>
+                      {axGranted ? t('settingPermGranted') : t('settingPermRequired')}
+                    </Tag>
+                  )}
+                </div>
+                <p className="dsh-wp-cfg-desc">{t('settingAxDesc')}</p>
               </div>
               <div className="dsh-wp-cfg-control">
                 <Button
                   variant="outline"
                   size="sm"
-                  className="dsh-wp-cfg-danger"
-                  icon={<IconTrashOutlineRegular size={13} />}
-                  onClick={() => {
-                    setErrorText(null)
-                    store.remove(app.id)
-                  }}
+                  disabled={requestingKind !== null}
+                  icon={axGranted ? <IconCheckOutlineRegular size={13} /> : <IconSettingsOutlineRegular size={13} />}
+                  onClick={() => { void handleRequestPermission('accessibility') }}
                 >
-                  {t('settingRemove')}
+                  {axGranted ? t('settingPermOpenSettings') : t('settingPermRequest')}
                 </Button>
               </div>
             </div>
-          ))
+
+            <div className="dsh-wp-cfg-row" data-dsh-wp-perm="screenRecording">
+              <div className="dsh-wp-cfg-copy">
+                <div className="dsh-wp-cfg-label-row">
+                  <span className="dsh-wp-cfg-label">{t('settingScreenLabel')}</span>
+                  {permissions !== null && (
+                    <Tag tone={screenGranted ? 'success' : 'neutral'}>
+                      {screenGranted ? t('settingPermGranted') : t('settingPermOptional')}
+                    </Tag>
+                  )}
+                </div>
+                <p className="dsh-wp-cfg-desc">
+                  {t('settingScreenDesc')}
+                  {permissions !== null && !screenGranted ? ` ${t('settingPermScreenHint')}` : ''}
+                </p>
+              </div>
+              <div className="dsh-wp-cfg-control">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={requestingKind !== null}
+                  icon={screenGranted ? <IconCheckOutlineRegular size={13} /> : <IconSettingsOutlineRegular size={13} />}
+                  onClick={() => { void handleRequestPermission('screenRecording') }}
+                >
+                  {screenGranted ? t('settingPermOpenSettings') : t('settingPermRequest')}
+                </Button>
+              </div>
+            </div>
+          </div>
         )}
-      </div>
+      </section>
+
+      <section className="dsh-wp-cfg-section" data-dsh-wp-focus-settings="">
+        <div className="dsh-wp-cfg-head">
+          <h4 className="dsh-wp-cfg-heading">{t('settingFocusTitle')}</h4>
+        </div>
+        <div className="dsh-wp-cfg-list">
+          <div className="dsh-wp-cfg-row" data-dsh-wp-auto-focus="">
+            <div className="dsh-wp-cfg-copy">
+              <span className="dsh-wp-cfg-label">{t('settingAutoFocusLabel')}</span>
+              <p className="dsh-wp-cfg-desc">{t('settingAutoFocusDesc')}</p>
+            </div>
+            <div className="dsh-wp-cfg-control">
+              <Switch
+                checked={prefs.autoFocusOnHover}
+                label={t('settingAutoFocusLabel')}
+                onChange={(next) => {
+                  preferences.setAutoFocusOnHover(next)
+                  void api.setOptions({ autoFocusOnHover: next }).catch(() => {})
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="dsh-wp-cfg-section" data-dsh-wp-apps="">
+        <div className="dsh-wp-cfg-head">
+          <h4 className="dsh-wp-cfg-heading">{t('settingTitle')}</h4>
+          {apps.length > 0 && (
+            <Button
+              variant="outline"
+              size="sm"
+              icon={<IconRefreshOutlineRegular size={13} />}
+              onClick={() => {
+                setErrorText(null)
+                store.reset()
+              }}
+            >
+              {t('settingReset')}
+            </Button>
+          )}
+        </div>
+
+        <div className="dsh-wp-cfg-list">
+          <div className="dsh-wp-cfg-row dsh-wp-cfg-add-row">
+            <div className="dsh-wp-cfg-copy">
+              <span className="dsh-wp-cfg-label">{t('settingInputLabel')}</span>
+              <p className="dsh-wp-cfg-desc">{t('settingInputDesc')}</p>
+            </div>
+            <form className="dsh-wp-cfg-form" onSubmit={(e) => { void handleAdd(e) }}>
+              <div className="dsh-wp-cfg-input-wrap">
+                <Input
+                  value={query}
+                  disabled={submitting}
+                  aria-label={t('settingInputLabel')}
+                  aria-invalid={errorText !== null ? 'true' : undefined}
+                  placeholder={t('settingPlaceholder')}
+                  onChange={(e) => {
+                    setQuery(e.target.value)
+                    if (errorText !== null) setErrorText(null)
+                  }}
+                />
+              </div>
+              <div className="dsh-wp-cfg-control">
+                <Button
+                  type="submit"
+                  variant="outline"
+                  size="sm"
+                  icon={<IconPlusOutlineRegular size={13} />}
+                  disabled={submitting || query.trim() === ''}
+                >
+                  {submitting ? t('settingAdding') : t('settingAdd')}
+                </Button>
+              </div>
+            </form>
+            {errorText !== null && <p className="dsh-wp-cfg-error">{errorText}</p>}
+          </div>
+
+          {apps.length === 0 ? (
+            <div className="dsh-wp-cfg-empty">
+              <p className="dsh-wp-cfg-desc">{t('settingEmpty')}</p>
+              <div className="dsh-wp-cfg-control">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  icon={<IconRefreshOutlineRegular size={13} />}
+                  onClick={() => {
+                    setErrorText(null)
+                    store.reset()
+                  }}
+                >
+                  {t('settingReset')}
+                </Button>
+              </div>
+            </div>
+          ) : (
+            apps.map((app) => (
+              <div key={app.id} className="dsh-wp-cfg-row dsh-wp-cfg-app-row" data-dsh-wp-app={app.bundleId}>
+                {app.iconDataUrl !== undefined ? (
+                  <img className="dsh-wp-cfg-app-icon" src={app.iconDataUrl} alt="" draggable={false} />
+                ) : (
+                  <DefaultAppGlyph />
+                )}
+                <div className="dsh-wp-cfg-copy">
+                  <span className="dsh-wp-cfg-label">{app.displayName}</span>
+                  <p className="dsh-wp-cfg-desc">{app.bundleId} · {app.appPath}</p>
+                </div>
+                <div className="dsh-wp-cfg-control">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="dsh-wp-cfg-danger"
+                    icon={<IconTrashOutlineRegular size={13} />}
+                    onClick={() => {
+                      setErrorText(null)
+                      store.remove(app.id)
+                    }}
+                  >
+                    {t('settingRemove')}
+                  </Button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </section>
     </div>
   )
 }

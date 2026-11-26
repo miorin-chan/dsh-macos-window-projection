@@ -64,6 +64,11 @@ export interface PreviewFrame {
   readonly dataUrl: string
 }
 
+/** Runtime interaction options synchronized with the macOS projection helper. */
+export interface ProjectionOptions {
+  readonly autoFocusOnHover: boolean
+}
+
 /** Configured external application entry persisted by the Client UI. */
 export interface ConfiguredApp {
   readonly id: string
@@ -111,6 +116,7 @@ export interface ConnectRequest {
   readonly viewportHeight?: number
   readonly initialPath?: string
   readonly autoFocus: boolean
+  readonly autoFocusOnHover?: boolean
 }
 
 /** Rect update request parsed from HTTP POST body. */
@@ -226,7 +232,7 @@ export function parseSlotRect(raw: unknown): SlotRect | undefined {
 /** Validate a `/api/window-projection.connect` payload, defaulting target to Finder. */
 export function parseConnectRequest(raw: unknown): ConnectRequest | undefined {
   if (raw === undefined || raw === null) {
-    return { bundleId: DEFAULT_TARGET_BUNDLE_ID, zoomFactor: 1, autoFocus: true }
+    return { bundleId: DEFAULT_TARGET_BUNDLE_ID, zoomFactor: 1, autoFocus: true, autoFocusOnHover: true }
   }
   if (!isRecord(raw)) return undefined
 
@@ -274,7 +280,23 @@ export function parseConnectRequest(raw: unknown): ConnectRequest | undefined {
     autoFocus = raw.autoFocus
   }
 
-  return { sessionId, bundleId, appPath, rect, zoomFactor, viewportHeight, initialPath, autoFocus }
+  let autoFocusOnHover = true
+  if (raw.autoFocusOnHover !== undefined) {
+    if (typeof raw.autoFocusOnHover !== 'boolean') return undefined
+    autoFocusOnHover = raw.autoFocusOnHover
+  }
+
+  return {
+    sessionId,
+    bundleId,
+    appPath,
+    rect,
+    zoomFactor,
+    viewportHeight,
+    initialPath,
+    autoFocus,
+    autoFocusOnHover,
+  }
 }
 
 /** Validate a `/api/window-projection.rect` payload. */
@@ -336,6 +358,13 @@ export function parsePermissionActionRequest(raw: unknown): PermissionActionRequ
   if (!isRecord(raw)) return undefined
   if (raw.kind !== 'accessibility' && raw.kind !== 'screenRecording') return undefined
   return { kind: raw.kind }
+}
+
+/** Validate a `/api/window-projection.options` payload. */
+export function parseOptionsRequest(raw: unknown): ProjectionOptions | undefined {
+  if (!isRecord(raw)) return undefined
+  if (typeof raw.autoFocusOnHover !== 'boolean') return undefined
+  return { autoFocusOnHover: raw.autoFocusOnHover }
 }
 
 /**

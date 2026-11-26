@@ -20,6 +20,7 @@ import {
   type PermissionActionRequest,
   type PermissionStatus,
   type PreviewFrame,
+  type ProjectionOptions,
   type ProjectionSnapshot,
   type ProjectionState,
   type ResolveAppResponse,
@@ -82,6 +83,7 @@ export class HelperBridge {
   private readonly pending = new Map<number, PendingRpc>()
   private readonly listeners = new Set<(snapshot: ProjectionSnapshot) => void>()
   private disposed = false
+  private autoFocusOnHover = true
   private snapshot: ProjectionSnapshot
 
   constructor(options: HelperBridgeOptions = {}) {
@@ -145,6 +147,9 @@ export class HelperBridge {
   /** Attach or launch the requested external application. */
   async connect(input: ConnectRequest): Promise<ProjectionSnapshot> {
     this.assertSupported()
+    if (typeof input.autoFocusOnHover === 'boolean') {
+      this.autoFocusOnHover = input.autoFocusOnHover
+    }
     const bundleId = input.bundleId || DEFAULT_TARGET_BUNDLE_ID
     const sessionId = input.sessionId ?? panelIdForBundleId(bundleId)
     const result = await this.request('attach', {
@@ -157,9 +162,22 @@ export class HelperBridge {
       viewportHeight: input.viewportHeight,
       initialPath: input.initialPath,
       autoFocus: input.autoFocus,
+      autoFocusOnHover: this.autoFocusOnHover,
     }, 10000)
     this.applyStatusPayload(result)
     return this.snapshot
+  }
+
+  /** Synchronize runtime interaction options such as hover-to-focus with the helper. */
+  async setOptions(input: ProjectionOptions): Promise<{ ok: true }> {
+    this.autoFocusOnHover = input.autoFocusOnHover
+    if (this.platform !== 'darwin' || this.child === null) {
+      return { ok: true }
+    }
+    await this.request('setOptions', {
+      autoFocusOnHover: this.autoFocusOnHover,
+    })
+    return { ok: true }
   }
 
   /** Update the DOM placeholder viewport rect for the active bound window. */

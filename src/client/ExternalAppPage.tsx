@@ -7,8 +7,8 @@
  * ScreenCaptureKit preview rendering when DSH is in the foreground.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import {
@@ -17,8 +17,9 @@ import {
   type ProjectionSnapshot,
   type SlotRect,
 } from '../lib/protocol.js'
-import { createWindowProjectionApi, ProjectionApiError } from './api.js'
+import { createWindowProjectionApi, ProjectionApiError, type WindowProjectionApi } from './api.js'
 import type { ExternalAppLocaleKey } from './locales.js'
+import type { PreferencesStore } from './preferences.js'
 
 const STYLES = `
 .dsh-wp-page {
@@ -230,6 +231,8 @@ const STYLES = `
 
 export type ExternalAppPageProps = PropsRuntime<'main'> & PropsLocale<'dsh-window-projection'> & {
   readonly app: ConfiguredApp
+  readonly preferences: PreferencesStore
+  readonly api?: WindowProjectionApi
 }
 
 function measureRect(el: HTMLElement | null): SlotRect | null {
@@ -261,6 +264,18 @@ function isDarwinPlatformClient(): boolean {
   return typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform)
 }
 
+function hasBlockingOverlay(): boolean {
+  if (typeof document === 'undefined') return false
+  if (document.querySelector('[role="dialog"], [role="menu"], [role="listbox"], [aria-modal="true"]') !== null) {
+    return true
+  }
+  const active = document.activeElement
+  if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
+    return true
+  }
+  return active instanceof HTMLElement && active.isContentEditable
+}
+
 function toneForState(state: ProjectionSnapshot['state'] | undefined): 'live' | 'warn' | 'error' | 'active' | 'idle' {
   switch (state) {
     case 'liveAttached': return 'live'
@@ -285,8 +300,9 @@ function statusKeyForState(state: ProjectionSnapshot['state'] | undefined): Exte
   }
 }
 
-export function ExternalAppPage({ t, app }: ExternalAppPageProps): ReactNode {
-  const api = useMemo(() => createWindowProjectionApi(), [])
+export function ExternalAppPage({ t, app, preferences, api: injectedApi }: ExternalAppPageProps): ReactNode {
+  const api = useMemo(() => injectedApi ?? createWindowProjectionApi(), [injectedApi])
+  const prefs = useSyncExternalStore(preferences.subscribe, preferences.getSnapshot, preferences.getSnapshot)
   const sessionId = panelIdForBundleId(app.bundleId)
   const appName = app.displayName
 
@@ -295,12 +311,24 @@ export function ExternalAppPage({ t, app }: ExternalAppPageProps): ReactNode {
   const connectedOnceRef = useRef(false)
   const connectingRef = useRef(false)
   const detachedByUserRef = useRef(false)
+  const lastHostActiveAtRef = useRef(0)
+  const prevStateRef = useRef<ProjectionSnapshot['state'] | undefined>(undefined)
+  const hoverReturnTimerRef = useRef<number | null>(null)
+  const lastHoverPosRef = useRef<{ readonly x: number; readonly y: number } | null>(null)
 
   const [snapshot, setSnapshot] = useState<ProjectionSnapshot | null>(null)
   const [fullscreen, setFullscreen] = useState<boolean>(readFullscreenAttr)
   const [desktopAllowed, setDesktopAllowed] = useState<boolean>(isDarwinPlatformClient)
   const [busy, setBusy] = useState(false)
   const [localError, setLocalError] = useState<string | null>(null)
+
+  const cancelHoverReturn = useCallback(() => {
+    if (hoverReturnTimerRef.current !== null) {
+      window.clearTimeout(hoverReturnTimerRef.current)
+      hoverReturnTimerRef.current = null
+    }
+    lastHoverPosRef.current = null
+  }, [])
 
   const applyOwnSnapshot = useCallback((next: ProjectionSnapshot) => {
     if (!next.supported) {
@@ -336,6 +364,7 @@ export function ExternalAppPage({ t, app }: ExternalAppPageProps): ReactNode {
         zoomFactor,
         viewportHeight,
         autoFocus,
+        autoFocusOnHover: preferences.getSnapshot().autoFocusOnHover,
       })
       connectedOnceRef.current = true
       applyOwnSnapshot(next)
@@ -349,7 +378,7 @@ export function ExternalAppPage({ t, app }: ExternalAppPageProps): ReactNode {
       connectingRef.current = false
       setBusy(false)
     }
-  }, [api, app.appPath, app.bundleId, applyOwnSnapshot, sessionId])
+  }, [api, app.appPath, app.bundleId, applyOwnSnapshot, preferences, sessionId])
 
   const syncRect = useCallback(async () => {
     if (!connectedOnceRef.current || readFullscreenAttr()) return
@@ -365,11 +394,11 @@ export function ExternalAppPage({ t, app }: ExternalAppPageProps): ReactNode {
     }
   }, [api, sessionId])
 
-  const handleFocus = useCallback(async () => {
+  const handleFocus = useCallback(async (force = true) => {
     if (!desktopAllowed || fullscreen) return
     await syncRect()
     try {
-      const next = await api.focus({ sessionId, force: true })
+      const next = await api.focus({ sessionId, force })
       applyOwnSnapshot(next)
     } catch (error) {
       setLocalError(error instanceof Error ? error.message : String(error))
@@ -495,6 +524,83 @@ export function ExternalAppPage({ t, app }: ExternalAppPageProps): ReactNode {
   const showMinSize = snapshot?.minSize && lastRectRef.current
     && (snapshot.minSize.minWidth > lastRectRef.current.width + 2 || snapshot.minSize.minHeight > lastRectRef.current.height + 2)
 
+  useEffect(() => {
+    if (state === 'hostActive' && prevStateRef.current !== 'hostActive') {
+      lastHostActiveAtRef.current = Date.now()
+    }
+    prevStateRef.current = state
+    if (!canInteractViewport || !prefs.autoFocusOnHover) {
+      cancelHoverReturn()
+    }
+  }, [canInteractViewport, cancelHoverReturn, prefs.autoFocusOnHover, state])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    window.addEventListener('blur', cancelHoverReturn)
+    return () => {
+      window.removeEventListener('blur', cancelHoverReturn)
+      cancelHoverReturn()
+    }
+  }, [cancelHoverReturn])
+
+  const handleViewportPointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!prefs.autoFocusOnHover || !canInteractViewport || busy) {
+      cancelHoverReturn()
+      return
+    }
+    if (typeof document !== 'undefined' && !document.hasFocus()) {
+      cancelHoverReturn()
+      return
+    }
+    if (event.buttons !== 0 || Date.now() - lastHostActiveAtRef.current < 180) {
+      cancelHoverReturn()
+      return
+    }
+    if (event.target instanceof Element && event.target.closest('button, a, input, [data-no-hover-focus]') !== null) {
+      cancelHoverReturn()
+      return
+    }
+    if (hasBlockingOverlay()) {
+      cancelHoverReturn()
+      return
+    }
+    const el = viewportRef.current
+    if (!el) return
+    const rect = el.getBoundingClientRect()
+    const inset = Math.min(10, rect.width / 8, rect.height / 8)
+    const x = event.clientX
+    const y = event.clientY
+    if (
+      x < rect.left + inset
+      || x > rect.right - inset
+      || y < rect.top + inset
+      || y > rect.bottom - inset
+    ) {
+      cancelHoverReturn()
+      return
+    }
+    const prev = lastHoverPosRef.current
+    lastHoverPosRef.current = { x, y }
+    if (y < rect.top + 64 && prev !== null && y - prev.y < -2) {
+      if (hoverReturnTimerRef.current !== null) {
+        window.clearTimeout(hoverReturnTimerRef.current)
+        hoverReturnTimerRef.current = null
+      }
+      return
+    }
+    if (hoverReturnTimerRef.current === null) {
+      hoverReturnTimerRef.current = window.setTimeout(() => {
+        hoverReturnTimerRef.current = null
+        if (!preferences.getSnapshot().autoFocusOnHover) return
+        if (typeof document !== 'undefined' && !document.hasFocus()) return
+        if (hasBlockingOverlay()) return
+        void handleFocus(false)
+      }, 90)
+    }
+  }, [busy, canInteractViewport, cancelHoverReturn, handleFocus, preferences, prefs.autoFocusOnHover])
+
+  const hostActiveHintKey: ExternalAppLocaleKey = prefs.autoFocusOnHover ? 'hintHostActiveHoverApp' : 'hintHostActiveApp'
+
   return (
     <div className="dsh-wp-page">
       <style>{STYLES}</style>
@@ -526,7 +632,7 @@ export function ExternalAppPage({ t, app }: ExternalAppPageProps): ReactNode {
                   type="button"
                   className="dsh-wp-btn dsh-wp-btn-primary"
                   disabled={busy}
-                  onClick={() => { void handleFocus() }}
+                  onClick={() => { void handleFocus(true) }}
                 >
                   {t('actionFocusApp', { name: appName })}
                 </button>
@@ -558,11 +664,14 @@ export function ExternalAppPage({ t, app }: ExternalAppPageProps): ReactNode {
         data-clickable={canInteractViewport ? 'true' : undefined}
         role={canInteractViewport ? 'button' : undefined}
         tabIndex={canInteractViewport ? 0 : undefined}
-        onClick={canInteractViewport ? () => { void handleFocus() } : undefined}
+        onPointerMove={canInteractViewport && prefs.autoFocusOnHover ? handleViewportPointerMove : undefined}
+        onPointerLeave={cancelHoverReturn}
+        onPointerDown={cancelHoverReturn}
+        onClick={canInteractViewport ? () => { void handleFocus(true) } : undefined}
         onKeyDown={canInteractViewport ? (event) => {
           if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault()
-            void handleFocus()
+            void handleFocus(true)
           }
         } : undefined}
       >
@@ -617,17 +726,20 @@ export function ExternalAppPage({ t, app }: ExternalAppPageProps): ReactNode {
               src={snapshot.previewFrame.dataUrl}
               alt={appName}
             />
-            <span className="dsh-wp-pill">{t('hintHostActiveApp', { name: appName })}</span>
+            <span className="dsh-wp-pill">{t(hostActiveHintKey, { name: appName })}</span>
           </>
         ) : state === 'hostActive' ? (
           <div className="dsh-wp-card">
             <p className="dsh-wp-card-title">{appName}</p>
-            <p className="dsh-wp-card-desc">{t('hintHostActiveApp', { name: appName })}</p>
-            <div className="dsh-wp-card-actions">
+            <p className="dsh-wp-card-desc">{t(hostActiveHintKey, { name: appName })}</p>
+            <div className="dsh-wp-card-actions" data-no-hover-focus="true">
               <button
                 type="button"
                 className="dsh-wp-btn dsh-wp-btn-primary"
-                onClick={() => { void handleFocus() }}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  void handleFocus(true)
+                }}
               >
                 {t('actionFocusApp', { name: appName })}
               </button>
@@ -635,7 +747,10 @@ export function ExternalAppPage({ t, app }: ExternalAppPageProps): ReactNode {
                 <button
                   type="button"
                   className="dsh-wp-btn"
-                  onClick={() => { void handleGrant('screenRecording') }}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    void handleGrant('screenRecording')
+                  }}
                 >
                   {t('actionGrantScreen')}
                 </button>

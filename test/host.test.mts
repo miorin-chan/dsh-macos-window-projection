@@ -74,6 +74,10 @@ function makeFakeBridge() {
       calls.push({ method: 'requestPermissions', arg: input })
       return snapshot
     },
+    async setOptions(input: unknown) {
+      calls.push({ method: 'setOptions', arg: input })
+      return { ok: true as const }
+    },
     async dispose() {
       disposed = true
       calls.push({ method: 'dispose' })
@@ -112,9 +116,10 @@ test('Host registers all routes, resolves Spotlight apps, blocks remote Host hea
 
   apply(ctx as never, undefined, { bridge: bridge as never })
 
-  assert.equal(routes.size, 9)
+  assert.equal(routes.size, 10)
   const connectRoute = routes.get('/api/window-projection.connect')!
   const resolveRoute = routes.get('/api/window-projection.resolve-app')!
+  const optionsRoute = routes.get('/api/window-projection.options')!
 
   // Remote Tailnet Host header must be rejected with 403 before calling bridge.
   const remoteRes = await resolveRoute.fetch(new Request('http://dsh.internal/api/window-projection.resolve-app', {
@@ -171,6 +176,30 @@ test('Host registers all routes, resolves Spotlight apps, blocks remote Host hea
   }))
   assert.equal(detachRes.status, 200)
   assert.deepEqual(calls[2]?.arg, { sessionId: 'external-app:com.apple.calculator', popOut: true })
+
+  // Options route enforces loopback origin, validates boolean fields, and updates bridge.
+  const remoteOptionsRes = await optionsRoute.fetch(new Request('http://dsh.internal/api/window-projection.options', {
+    method: 'POST',
+    headers: { host: 'macbook.tailnet.ts.net', 'content-type': 'application/json' },
+    body: JSON.stringify({ autoFocusOnHover: false }),
+  }))
+  assert.equal(remoteOptionsRes.status, 403)
+
+  const badOptionsRes = await optionsRoute.fetch(new Request('http://dsh.internal/api/window-projection.options', {
+    method: 'POST',
+    headers: { host: '127.0.0.1:4192', 'content-type': 'application/json' },
+    body: JSON.stringify({ autoFocusOnHover: 'yes' }),
+  }))
+  assert.equal(badOptionsRes.status, 400)
+
+  const okOptionsRes = await optionsRoute.fetch(new Request('http://dsh.internal/api/window-projection.options', {
+    method: 'POST',
+    headers: { host: '127.0.0.1:4192', 'content-type': 'application/json' },
+    body: JSON.stringify({ autoFocusOnHover: false }),
+  }))
+  assert.equal(okOptionsRes.status, 200)
+  assert.deepEqual(await okOptionsRes.json(), { ok: true })
+  assert.deepEqual(calls[3]?.arg, { autoFocusOnHover: false })
 
   // Teardown disposes bridge and removes every registered route.
   for (const effect of effects) await effect.dispose()

@@ -6,6 +6,7 @@ import type {
   ConnectRequest,
   FocusRequest,
   PermissionActionRequest,
+  ProjectionOptions,
   ProjectionSnapshot,
   ResolveAppResponse,
   SlotRect,
@@ -20,6 +21,7 @@ export interface WindowProjectionApi {
   suspend(options?: { keepalive?: boolean; sessionId?: string }): Promise<ProjectionSnapshot>
   detach(options?: boolean | { popOut?: boolean; sessionId?: string }): Promise<ProjectionSnapshot>
   requestPermissions(kind: PermissionActionRequest['kind']): Promise<ProjectionSnapshot>
+  setOptions(options: ProjectionOptions): Promise<{ ok: true }>
   subscribe(onSnapshot: (snapshot: ProjectionSnapshot) => void): () => void
 }
 
@@ -106,6 +108,9 @@ export function createWindowProjectionApi(base = ''): WindowProjectionApi {
     },
     requestPermissions(kind) {
       return post('/api/window-projection.request-permissions', { kind })
+    },
+    setOptions(options) {
+      return post('/api/window-projection.options', { autoFocusOnHover: options.autoFocusOnHover })
     },
     subscribe(onSnapshot) {
       if (typeof EventSource !== 'function') return () => {}
