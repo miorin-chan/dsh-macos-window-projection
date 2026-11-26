@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "外部アプリを開く",
-    "description": "プラグイン詳細ページで Spotlight 名からアプリを一覧に追加し、左上の各ボタンから DeepSeek Harness のメイン領域で操作できます。"
+    "title": "macOS 外部アプリを開く",
+    "description": "プラグイン詳細ページで macOS の Spotlight 名からアプリを一覧に追加し、左上の各ボタンから DeepSeek Harness のメイン領域で操作できます。"
   }
 }

@@ -4,7 +4,7 @@
 
 export const LABELS = {
   en: {
-    panel: 'Open external app',
+    panel: 'Open macOS external apps',
     openApp: 'Open {name}',
     finderTitle: 'Finder',
     statusIdle: 'Ready',
@@ -65,7 +65,7 @@ export const LABELS = {
     settingAutoFocusDesc: 'Pre-activates DSH when the pointer enters DSH chrome so your first click works immediately, and returns focus when hovering back into the embedded area.',
   },
   zh: {
-    panel: '打开外部应用',
+    panel: '打开 macOS 外部应用',
     openApp: '打开 {name}',
     finderTitle: '访达 (Finder)',
     statusIdle: '就绪',
@@ -126,7 +126,7 @@ export const LABELS = {
     settingAutoFocusDesc: '鼠标移入 DSH 侧栏或露出界面时立即预激活 DSH（点回即刻响应），停留在主投影区域时自动切回外部应用。',
   },
   ja: {
-    panel: '外部アプリを開く',
+    panel: 'macOS 外部アプリを開く',
     openApp: '{name} を開く',
     finderTitle: 'Finder',
     statusIdle: '待機中',
@@ -187,7 +187,7 @@ export const LABELS = {
     settingAutoFocusDesc: 'DSH 領域に入ると最初のクリック前に DSH を前面化し、投影領域へ戻ると外部アプリへ自動で切り替えます。',
   },
   de: {
-    panel: 'Externe App öffnen',
+    panel: 'Externe macOS-App öffnen',
     openApp: '{name} öffnen',
     finderTitle: 'Finder',
     statusIdle: 'Bereit',
@@ -248,7 +248,7 @@ export const LABELS = {
     settingAutoFocusDesc: 'Aktiviert DSH vorab beim Überfahren der Seitenleiste für sofortigen Erstklick und fokussiert die externe App beim Zurückschweben.',
   },
   es: {
-    panel: 'Abrir app externa',
+    panel: 'Abrir apps externas de macOS',
     openApp: 'Abrir {name}',
     finderTitle: 'Finder',
     statusIdle: 'Listo',
@@ -309,7 +309,7 @@ export const LABELS = {
     settingAutoFocusDesc: 'Preactiva DSH al entrar en su interfaz para que el primer clic funcione directo, y devuelve el foco al volver al área embebida.',
   },
   fr: {
-    panel: 'Ouvrir une app externe',
+    panel: 'Ouvrir des apps macOS externes',
     openApp: 'Ouvrir {name}',
     finderTitle: 'Finder',
     statusIdle: 'Prêt',
@@ -370,7 +370,7 @@ export const LABELS = {
     settingAutoFocusDesc: "Pré-active DSH dès que le pointeur entre dans son interface pour un premier clic immédiat, et rend le focus à l'app externe au retour.",
   },
   pt: {
-    panel: 'Abrir app externo',
+    panel: 'Abrir apps externos do macOS',
     openApp: 'Abrir {name}',
     finderTitle: 'Finder',
     statusIdle: 'Pronto',
@@ -431,7 +431,7 @@ export const LABELS = {
     settingAutoFocusDesc: 'Pré-ativa o DSH ao entrar na interface para o primeiro clique funcionar direto e retorna ao app ao voltar o cursor.',
   },
   ru: {
-    panel: 'Открыть внешнее окно',
+    panel: 'Внешние приложения macOS',
     openApp: 'Открыть {name}',
     finderTitle: 'Finder',
     statusIdle: 'Готово',

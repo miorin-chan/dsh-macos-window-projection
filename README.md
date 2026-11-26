@@ -19,7 +19,7 @@ for each app below **Plugins** in the left sidebar, and operate their live windo
 Run `pnpm install` in the source checkout to install development dependencies
 and compile the TypeScript bundles and Swift helper.
 In **Plugins** > **Add plugin**, select this directory, or run `install_bundle` on it.
-The bundle appears as **External app window** (**打开外部应用**).
+The bundle appears as **Open macOS external apps** (**打开 macOS 外部应用**).
 Disable it in **Plugins** to unload and detach cleanly.
 
 ## Use

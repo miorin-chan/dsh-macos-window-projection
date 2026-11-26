@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "External app window",
+    "title": "Open macOS external apps",
     "description": "Configure macOS apps by Spotlight name in plugin details, then open and operate their windows inside DeepSeek Harness."
   }
 }
