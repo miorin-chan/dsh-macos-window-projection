@@ -309,6 +309,7 @@ export function ExternalAppPage({
         viewportHeight,
         autoFocus,
         autoFocusOnHover: preferences.getSnapshot().autoFocusOnHover,
+        previewEnabled: preferences.getSnapshot().previewEnabled,
       })
       connectedOnceRef.current = true
       applyOwnSnapshot(next)
@@ -616,7 +617,7 @@ export function ExternalAppPage({
               </button>
             </div>
           </div>
-        ) : state === 'hostActive' && snapshot?.previewFrame?.dataUrl ? (
+        ) : state === 'hostActive' && prefs.previewEnabled && snapshot?.previewFrame?.dataUrl ? (
           <>
             <img
               className="dsh-wp-preview"
@@ -640,7 +641,7 @@ export function ExternalAppPage({
               >
                 {t('actionFocusApp', { name: appName })}
               </button>
-              {!snapshot?.permissions.screenRecording && (
+              {prefs.previewEnabled && !snapshot?.permissions.screenRecording && (
                 <button
                   type="button"
                   className="dsh-wp-btn"

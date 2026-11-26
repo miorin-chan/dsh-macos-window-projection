@@ -192,6 +192,13 @@ test('Host registers all routes, resolves Spotlight apps, blocks remote Host hea
   }))
   assert.equal(badOptionsRes.status, 400)
 
+  const emptyOptionsRes = await optionsRoute.fetch(new Request('http://dsh.internal/api/window-projection.options', {
+    method: 'POST',
+    headers: { host: '127.0.0.1:4192', 'content-type': 'application/json' },
+    body: JSON.stringify({}),
+  }))
+  assert.equal(emptyOptionsRes.status, 400)
+
   const okOptionsRes = await optionsRoute.fetch(new Request('http://dsh.internal/api/window-projection.options', {
     method: 'POST',
     headers: { host: '127.0.0.1:4192', 'content-type': 'application/json' },
@@ -200,6 +207,14 @@ test('Host registers all routes, resolves Spotlight apps, blocks remote Host hea
   assert.equal(okOptionsRes.status, 200)
   assert.deepEqual(await okOptionsRes.json(), { ok: true })
   assert.deepEqual(calls[3]?.arg, { autoFocusOnHover: false })
+
+  const previewOptionsRes = await optionsRoute.fetch(new Request('http://dsh.internal/api/window-projection.options', {
+    method: 'POST',
+    headers: { host: '127.0.0.1:4192', 'content-type': 'application/json' },
+    body: JSON.stringify({ previewEnabled: true }),
+  }))
+  assert.equal(previewOptionsRes.status, 200)
+  assert.deepEqual(calls[4]?.arg, { previewEnabled: true })
 
   // Teardown disposes bridge and removes every registered route.
   for (const effect of effects) await effect.dispose()

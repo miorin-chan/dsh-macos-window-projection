@@ -67,6 +67,13 @@ export interface PreviewFrame {
 /** Runtime interaction options synchronized with the macOS projection helper. */
 export interface ProjectionOptions {
   readonly autoFocusOnHover: boolean
+  readonly previewEnabled: boolean
+}
+
+/** Partial runtime options patch accepted by `/api/window-projection.options`. */
+export interface ProjectionOptionsPatch {
+  readonly autoFocusOnHover?: boolean
+  readonly previewEnabled?: boolean
 }
 
 /** Configured external application entry persisted by the Client UI. */
@@ -117,6 +124,7 @@ export interface ConnectRequest {
   readonly initialPath?: string
   readonly autoFocus: boolean
   readonly autoFocusOnHover?: boolean
+  readonly previewEnabled?: boolean
 }
 
 /** Rect update request parsed from HTTP POST body. */
@@ -233,7 +241,13 @@ export function parseSlotRect(raw: unknown): SlotRect | undefined {
 /** Validate a `/api/window-projection.connect` payload, defaulting target to Finder. */
 export function parseConnectRequest(raw: unknown): ConnectRequest | undefined {
   if (raw === undefined || raw === null) {
-    return { bundleId: DEFAULT_TARGET_BUNDLE_ID, zoomFactor: 1, autoFocus: true, autoFocusOnHover: true }
+    return {
+      bundleId: DEFAULT_TARGET_BUNDLE_ID,
+      zoomFactor: 1,
+      autoFocus: true,
+      autoFocusOnHover: true,
+      previewEnabled: false,
+    }
   }
   if (!isRecord(raw)) return undefined
 
@@ -287,6 +301,12 @@ export function parseConnectRequest(raw: unknown): ConnectRequest | undefined {
     autoFocusOnHover = raw.autoFocusOnHover
   }
 
+  let previewEnabled = false
+  if (raw.previewEnabled !== undefined) {
+    if (typeof raw.previewEnabled !== 'boolean') return undefined
+    previewEnabled = raw.previewEnabled
+  }
+
   return {
     sessionId,
     bundleId,
@@ -297,6 +317,7 @@ export function parseConnectRequest(raw: unknown): ConnectRequest | undefined {
     initialPath,
     autoFocus,
     autoFocusOnHover,
+    previewEnabled,
   }
 }
 
@@ -370,10 +391,15 @@ export function parsePermissionActionRequest(raw: unknown): PermissionActionRequ
 }
 
 /** Validate a `/api/window-projection.options` payload. */
-export function parseOptionsRequest(raw: unknown): ProjectionOptions | undefined {
+export function parseOptionsRequest(raw: unknown): ProjectionOptionsPatch | undefined {
   if (!isRecord(raw)) return undefined
-  if (typeof raw.autoFocusOnHover !== 'boolean') return undefined
-  return { autoFocusOnHover: raw.autoFocusOnHover }
+  if (raw.autoFocusOnHover !== undefined && typeof raw.autoFocusOnHover !== 'boolean') return undefined
+  if (raw.previewEnabled !== undefined && typeof raw.previewEnabled !== 'boolean') return undefined
+  if (raw.autoFocusOnHover === undefined && raw.previewEnabled === undefined) return undefined
+  return {
+    ...(raw.autoFocusOnHover !== undefined ? { autoFocusOnHover: raw.autoFocusOnHover } : {}),
+    ...(raw.previewEnabled !== undefined ? { previewEnabled: raw.previewEnabled } : {}),
+  }
 }
 
 /**

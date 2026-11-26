@@ -1,8 +1,9 @@
 /**
  * LocalStorage-backed store for window projection interaction preferences.
  *
- * Keeps bidirectional hover-to-focus enabled by default and synchronizes updates
- * across open DSH windows via the browser `storage` event.
+ * Keeps bidirectional hover-to-focus enabled and background window preview
+ * disabled by default, synchronizing updates across open DSH windows via the
+ * browser `storage` event.
  */
 
 import type { ProjectionOptions } from '../lib/protocol.js'
@@ -11,12 +12,14 @@ export const PREFERENCES_STORAGE_KEY = 'dsh-macos-window-projection:prefs:v1'
 
 export const DEFAULT_PROJECTION_OPTIONS: ProjectionOptions = {
   autoFocusOnHover: true,
+  previewEnabled: false,
 }
 
 export interface PreferencesStore {
   getSnapshot(): ProjectionOptions
   subscribe(listener: () => void): () => void
   setAutoFocusOnHover(enabled: boolean): void
+  setPreviewEnabled(enabled: boolean): void
   sync(): void
 }
 
@@ -28,8 +31,13 @@ function readPreferences(storage: Storage | undefined): ProjectionOptions {
     const parsed: unknown = JSON.parse(raw)
     if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
       const record = parsed as Record<string, unknown>
-      if (typeof record.autoFocusOnHover === 'boolean') {
-        return { autoFocusOnHover: record.autoFocusOnHover }
+      return {
+        autoFocusOnHover: typeof record.autoFocusOnHover === 'boolean'
+          ? record.autoFocusOnHover
+          : DEFAULT_PROJECTION_OPTIONS.autoFocusOnHover,
+        previewEnabled: typeof record.previewEnabled === 'boolean'
+          ? record.previewEnabled
+          : DEFAULT_PROJECTION_OPTIONS.previewEnabled,
       }
     }
     return { ...DEFAULT_PROJECTION_OPTIONS }
@@ -52,7 +60,12 @@ export function createPreferencesStore(storage?: Storage): PreferencesStore {
   const listeners = new Set<() => void>()
 
   const publish = (next: ProjectionOptions, persist: boolean) => {
-    if (snapshot.autoFocusOnHover === next.autoFocusOnHover) return
+    if (
+      snapshot.autoFocusOnHover === next.autoFocusOnHover
+      && snapshot.previewEnabled === next.previewEnabled
+    ) {
+      return
+    }
     snapshot = next
     if (persist) writePreferences(storage, next)
     for (const listener of listeners) {
@@ -71,7 +84,10 @@ export function createPreferencesStore(storage?: Storage): PreferencesStore {
       }
     },
     setAutoFocusOnHover(enabled) {
-      publish({ autoFocusOnHover: enabled }, true)
+      publish({ ...snapshot, autoFocusOnHover: enabled }, true)
+    },
+    setPreviewEnabled(enabled) {
+      publish({ ...snapshot, previewEnabled: enabled }, true)
     },
     sync() {
       publish(readPreferences(storage), false)

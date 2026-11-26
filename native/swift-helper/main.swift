@@ -596,6 +596,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
   private var permissionPollDeadline: Date = .distantPast
 
   private var autoFocusOnHover: Bool = true
+  private var previewEnabled: Bool = false
   private var pointerMonitorTimer: DispatchSourceTimer?
   private var hoverDshSince: DispatchTime?
   private var lastPointerLocation: CGPoint?
@@ -679,7 +680,14 @@ final class ProjectionCoordinator: @unchecked Sendable {
         autoFocusOnHover = enabled
         updatePointerMonitor()
       }
-      emitResponse(id: reqId, result: ["ok": true, "autoFocusOnHover": autoFocusOnHover])
+      if let preview = params["previewEnabled"] as? Bool {
+        previewEnabled = preview
+      }
+      emitResponse(id: reqId, result: [
+        "ok": true,
+        "autoFocusOnHover": autoFocusOnHover,
+        "previewEnabled": previewEnabled,
+      ])
 
     default:
       emitResponse(id: reqId, error: ["code": -32601, "message": "Unknown method: \(method)"])
@@ -837,6 +845,9 @@ final class ProjectionCoordinator: @unchecked Sendable {
 
     if let hover = params["autoFocusOnHover"] as? Bool {
       autoFocusOnHover = hover
+    }
+    if let preview = params["previewEnabled"] as? Bool {
+      previewEnabled = preview
     }
 
     if let sid = params["sessionId"] as? String, !sid.isEmpty {
@@ -1501,7 +1512,8 @@ final class ProjectionCoordinator: @unchecked Sendable {
   // MARK: - ScreenCaptureKit Preview Snapshot (Optional)
 
   private func schedulePreviewCapture(immediate: Bool) {
-    guard CGPreflightScreenCaptureAccess(),
+    guard previewEnabled,
+          CGPreflightScreenCaptureAccess(),
           let wid = targetWindowId,
           wid != 0,
           !previewInFlight

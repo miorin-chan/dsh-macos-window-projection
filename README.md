@@ -11,8 +11,8 @@ for each app below **Plugins** in the left sidebar, and operate their live windo
   remote browser sessions disable window projection).
 - Xcode Command Line Tools (`swiftc`) to compile the native macOS helper when building from source.
 - macOS **Accessibility** permission (required to align and focus external windows).
-- macOS **Screen Recording** permission (optional; captures a static preview inside DSH
-  when DSH moves to the foreground).
+- macOS **Screen Recording** permission (optional; captures a static preview inside DSH when DSH moves
+  to the foreground — background preview is off by default and can be enabled in Plugin Details).
 
 ## Install
 

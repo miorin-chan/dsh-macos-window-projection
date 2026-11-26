@@ -431,6 +431,23 @@ export function AppListSettings({
               />
             </div>
           </div>
+
+          <div className="dsh-wp-cfg-row" data-dsh-wp-preview-toggle="">
+            <div className="dsh-wp-cfg-copy">
+              <span className="dsh-wp-cfg-label">{t('settingPreviewLabel')}</span>
+              <p className="dsh-wp-cfg-desc">{t('settingPreviewDesc')}</p>
+            </div>
+            <div className="dsh-wp-cfg-control">
+              <Switch
+                checked={prefs.previewEnabled}
+                label={t('settingPreviewLabel')}
+                onChange={(next) => {
+                  preferences.setPreviewEnabled(next)
+                  void api.setOptions({ previewEnabled: next }).catch(() => {})
+                }}
+              />
+            </div>
+          </div>
         </div>
       </section>
 

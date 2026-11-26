@@ -16,9 +16,10 @@ let registration: {
         reset(): void
       }
       createPreferencesStore: (storage?: Storage) => {
-        getSnapshot(): { autoFocusOnHover: boolean }
+        getSnapshot(): { autoFocusOnHover: boolean; previewEnabled: boolean }
         subscribe(listener: () => void): () => void
         setAutoFocusOnHover(enabled: boolean): void
+        setPreviewEnabled(enabled: boolean): void
         sync(): void
       }
       createProjectionRuntimeStore: () => {
@@ -258,10 +259,11 @@ test('registers detail settings, dynamic per-app sidebar launchers, handles remo
   assert.equal(detachedCalls.length, 0)
 })
 
-test('preferences store defaults hover focus on, persists toggles, and falls back safely', () => {
+test('preferences store defaults hover focus on and preview off, persists toggles, and falls back safely', () => {
   const storage = makeMemoryStorage()
   const store = plugin.__test.createPreferencesStore(storage)
   assert.equal(store.getSnapshot().autoFocusOnHover, true)
+  assert.equal(store.getSnapshot().previewEnabled, false)
 
   let notifications = 0
   const unsub = store.subscribe(() => {
@@ -269,24 +271,38 @@ test('preferences store defaults hover focus on, persists toggles, and falls bac
   })
   store.setAutoFocusOnHover(false)
   assert.equal(store.getSnapshot().autoFocusOnHover, false)
+  assert.equal(store.getSnapshot().previewEnabled, false)
   assert.equal(notifications, 1)
-  assert.equal(storage.getItem(plugin.__test.PREFERENCES_STORAGE_KEY), JSON.stringify({ autoFocusOnHover: false }))
+  assert.equal(
+    storage.getItem(plugin.__test.PREFERENCES_STORAGE_KEY),
+    JSON.stringify({ autoFocusOnHover: false, previewEnabled: false }),
+  )
 
   // Setting the same value is a no-op
   store.setAutoFocusOnHover(false)
   assert.equal(notifications, 1)
 
-  // New instance reads persisted toggle and syncs external updates
+  store.setPreviewEnabled(true)
+  assert.equal(store.getSnapshot().previewEnabled, true)
+  assert.equal(notifications, 2)
+
+  // New instance reads persisted toggles and syncs external updates
   const second = plugin.__test.createPreferencesStore(storage)
   assert.equal(second.getSnapshot().autoFocusOnHover, false)
+  assert.equal(second.getSnapshot().previewEnabled, true)
   store.setAutoFocusOnHover(true)
   second.sync()
   assert.equal(second.getSnapshot().autoFocusOnHover, true)
 
-  // Corrupted storage falls back safely to default true
+  // Legacy JSON missing previewEnabled still inherits default false
+  storage.setItem(plugin.__test.PREFERENCES_STORAGE_KEY, JSON.stringify({ autoFocusOnHover: false }))
+  second.sync()
+  assert.deepEqual(second.getSnapshot(), { autoFocusOnHover: false, previewEnabled: false })
+
+  // Corrupted storage falls back safely to defaults
   storage.setItem(plugin.__test.PREFERENCES_STORAGE_KEY, '{not-json')
   second.sync()
-  assert.equal(second.getSnapshot().autoFocusOnHover, true)
+  assert.deepEqual(second.getSnapshot(), { autoFocusOnHover: true, previewEnabled: false })
 
   unsub()
 })

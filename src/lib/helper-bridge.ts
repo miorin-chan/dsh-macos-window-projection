@@ -20,7 +20,7 @@ import {
   type PermissionActionRequest,
   type PermissionStatus,
   type PreviewFrame,
-  type ProjectionOptions,
+  type ProjectionOptionsPatch,
   type ProjectionSnapshot,
   type ProjectionState,
   type ResolveAppResponse,
@@ -84,6 +84,7 @@ export class HelperBridge {
   private readonly listeners = new Set<(snapshot: ProjectionSnapshot) => void>()
   private disposed = false
   private autoFocusOnHover = true
+  private previewEnabled = false
   private snapshot: ProjectionSnapshot
 
   constructor(options: HelperBridgeOptions = {}) {
@@ -150,6 +151,9 @@ export class HelperBridge {
     if (typeof input.autoFocusOnHover === 'boolean') {
       this.autoFocusOnHover = input.autoFocusOnHover
     }
+    if (typeof input.previewEnabled === 'boolean') {
+      this.previewEnabled = input.previewEnabled
+    }
     const bundleId = input.bundleId || DEFAULT_TARGET_BUNDLE_ID
     const sessionId = input.sessionId ?? panelIdForBundleId(bundleId)
     const result = await this.request('attach', {
@@ -163,19 +167,30 @@ export class HelperBridge {
       initialPath: input.initialPath,
       autoFocus: input.autoFocus,
       autoFocusOnHover: this.autoFocusOnHover,
+      previewEnabled: this.previewEnabled,
     }, 10000)
     this.applyStatusPayload(result)
     return this.snapshot
   }
 
-  /** Synchronize runtime interaction options such as hover-to-focus with the helper. */
-  async setOptions(input: ProjectionOptions): Promise<{ ok: true }> {
-    this.autoFocusOnHover = input.autoFocusOnHover
+  /** Synchronize runtime interaction options such as hover-to-focus and preview with the helper. */
+  async setOptions(input: ProjectionOptionsPatch): Promise<{ ok: true }> {
+    if (typeof input.autoFocusOnHover === 'boolean') {
+      this.autoFocusOnHover = input.autoFocusOnHover
+    }
+    if (typeof input.previewEnabled === 'boolean') {
+      this.previewEnabled = input.previewEnabled
+    }
+    if (!this.previewEnabled && this.snapshot.previewFrame !== null) {
+      this.snapshot = { ...this.snapshot, previewFrame: null }
+      this.publish()
+    }
     if (this.platform !== 'darwin' || this.child === null) {
       return { ok: true }
     }
     await this.request('setOptions', {
       autoFocusOnHover: this.autoFocusOnHover,
+      previewEnabled: this.previewEnabled,
     })
     return { ok: true }
   }

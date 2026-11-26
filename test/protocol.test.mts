@@ -111,6 +111,7 @@ test('request validators accept valid payloads and reject invalid inputs', () =>
     zoomFactor: 1,
     autoFocus: true,
     autoFocusOnHover: true,
+    previewEnabled: false,
   })
   assert.deepEqual(parseConnectRequest({
     sessionId: 'external-app:com.apple.calculator',
@@ -128,9 +129,12 @@ test('request validators accept valid payloads and reject invalid inputs', () =>
     initialPath: undefined,
     autoFocus: true,
     autoFocusOnHover: true,
+    previewEnabled: false,
   })
   assert.equal(parseConnectRequest({ bundleId: 'com.apple.finder', autoFocusOnHover: false })?.autoFocusOnHover, false)
+  assert.equal(parseConnectRequest({ bundleId: 'com.apple.finder', previewEnabled: true })?.previewEnabled, true)
   assert.equal(parseConnectRequest({ autoFocusOnHover: 'yes' }), undefined)
+  assert.equal(parseConnectRequest({ previewEnabled: 'yes' }), undefined)
 
   assert.deepEqual(parseResolveAppRequest({ query: '  计算器  ' }), { query: '计算器' })
   assert.equal(parseResolveAppRequest({ query: '   ' }), undefined)
@@ -156,8 +160,14 @@ test('request validators accept valid payloads and reject invalid inputs', () =>
 
   assert.deepEqual(parseOptionsRequest({ autoFocusOnHover: true }), { autoFocusOnHover: true })
   assert.deepEqual(parseOptionsRequest({ autoFocusOnHover: false }), { autoFocusOnHover: false })
+  assert.deepEqual(parseOptionsRequest({ previewEnabled: true }), { previewEnabled: true })
+  assert.deepEqual(parseOptionsRequest({ autoFocusOnHover: false, previewEnabled: true }), {
+    autoFocusOnHover: false,
+    previewEnabled: true,
+  })
   assert.equal(parseOptionsRequest(undefined), undefined)
   assert.equal(parseOptionsRequest({}), undefined)
   assert.equal(parseOptionsRequest({ autoFocusOnHover: 1 }), undefined)
+  assert.equal(parseOptionsRequest({ previewEnabled: 1 }), undefined)
   assert.equal(parseOptionsRequest([]), undefined)
 })

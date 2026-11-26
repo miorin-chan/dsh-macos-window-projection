@@ -63,6 +63,8 @@ export const LABELS = {
     settingFocusTitle: 'Focus & interaction',
     settingAutoFocusLabel: 'Switch focus automatically on pointer hover',
     settingAutoFocusDesc: 'Pre-activates DSH when the pointer enters DSH chrome so your first click works immediately, and returns focus when hovering back into the embedded area.',
+    settingPreviewLabel: 'Show background preview while DSH is active',
+    settingPreviewDesc: 'Captures a static snapshot of the external window when DSH moves to the foreground (requires Screen Recording permission; off by default).',
   },
   zh: {
     panel: '打开 macOS 外部应用',
@@ -124,6 +126,8 @@ export const LABELS = {
     settingFocusTitle: '焦点与交互',
     settingAutoFocusLabel: '指针移入时双向自动切换焦点',
     settingAutoFocusDesc: '鼠标移入 DSH 侧栏或露出界面时立即预激活 DSH（点回即刻响应），停留在主投影区域时自动切回外部应用。',
+    settingPreviewLabel: '在 DSH 前台时显示后台窗口预览',
+    settingPreviewDesc: '开启后，焦点切回 DSH 时会在主区域保留外部窗口的静态预览图（需授权屏幕录制权限，默认关闭）。',
   },
   ja: {
     panel: 'macOS 外部アプリを開く',
@@ -185,6 +189,8 @@ export const LABELS = {
     settingFocusTitle: 'フォーカスと操作',
     settingAutoFocusLabel: 'カーソル移動で双方向に自動フォーカス',
     settingAutoFocusDesc: 'DSH 領域に入ると最初のクリック前に DSH を前面化し、投影領域へ戻ると外部アプリへ自動で切り替えます。',
+    settingPreviewLabel: 'DSH が前面のときに背景プレビューを表示',
+    settingPreviewDesc: '有効にすると DSH が前面へ移動した際に外部ウィンドウの静止プレビューを表示します（画面収録権限が必要・既定オフ）。',
   },
   de: {
     panel: 'Externe macOS-App öffnen',
@@ -246,6 +252,8 @@ export const LABELS = {
     settingFocusTitle: 'Fokus & Interaktion',
     settingAutoFocusLabel: 'Fokus beim Bewegen des Zeigers automatisch wechseln',
     settingAutoFocusDesc: 'Aktiviert DSH vorab beim Überfahren der Seitenleiste für sofortigen Erstklick und fokussiert die externe App beim Zurückschweben.',
+    settingPreviewLabel: 'Hintergrundvorschau anzeigen, wenn DSH aktiv ist',
+    settingPreviewDesc: 'Erfasst ein statisches Vorschaubild des externen Fensters, sobald DSH in den Vordergrund wechselt (Bildschirmaufnahme erforderlich; standardmäßig aus).',
   },
   es: {
     panel: 'Abrir apps externas de macOS',
@@ -307,6 +315,8 @@ export const LABELS = {
     settingFocusTitle: 'Foco e interacción',
     settingAutoFocusLabel: 'Cambiar foco automáticamente al pasar el puntero',
     settingAutoFocusDesc: 'Preactiva DSH al entrar en su interfaz para que el primer clic funcione directo, y devuelve el foco al volver al área embebida.',
+    settingPreviewLabel: 'Mostrar vista previa en segundo plano con DSH activo',
+    settingPreviewDesc: 'Captura una vista previa estática de la ventana externa cuando DSH pasa al frente (requiere Grabación de pantalla; desactivado por defecto).',
   },
   fr: {
     panel: 'Ouvrir des apps macOS externes',
@@ -368,6 +378,8 @@ export const LABELS = {
     settingFocusTitle: 'Focus et interaction',
     settingAutoFocusLabel: 'Basculer le focus automatiquement au survol',
     settingAutoFocusDesc: "Pré-active DSH dès que le pointeur entre dans son interface pour un premier clic immédiat, et rend le focus à l'app externe au retour.",
+    settingPreviewLabel: "Afficher l'aperçu en arrière-plan lorsque DSH est actif",
+    settingPreviewDesc: "Capture un aperçu statique de la fenêtre externe quand DSH passe au premier plan (nécessite l'enregistrement d'écran ; désactivé par défaut).",
   },
   pt: {
     panel: 'Abrir apps externos do macOS',
@@ -429,6 +441,8 @@ export const LABELS = {
     settingFocusTitle: 'Foco e interação',
     settingAutoFocusLabel: 'Alternar foco automaticamente ao passar o ponteiro',
     settingAutoFocusDesc: 'Pré-ativa o DSH ao entrar na interface para o primeiro clique funcionar direto e retorna ao app ao voltar o cursor.',
+    settingPreviewLabel: 'Exibir prévia em segundo plano quando o DSH estiver ativo',
+    settingPreviewDesc: 'Captura uma prévia estática da janela externa quando o DSH vai para o primeiro plano (requer Gravação de Tela; desativado por padrão).',
   },
   ru: {
     panel: 'Внешние приложения macOS',
@@ -490,6 +504,8 @@ export const LABELS = {
     settingFocusTitle: 'Фокус и взаимодействие',
     settingAutoFocusLabel: 'Автоматически переключать фокус при наведении',
     settingAutoFocusDesc: 'Активирует DSH заранее при наведении на панель для срабатывания с первого клика и возвращает фокус при возврате курсора.',
+    settingPreviewLabel: 'Показывать фоновый предпросмотр, когда DSH активен',
+    settingPreviewDesc: 'Делает статический снимок внешнего окна при переходе DSH на передний план (нужна запись экрана; по умолчанию выкл.).',
   },
 } as const
 
