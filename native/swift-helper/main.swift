@@ -602,6 +602,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
   private var lastPointerLocation: CGPoint?
   private var lastPointerSampleTime: DispatchTime?
   private var hoverCooldownUntil: DispatchTime = .now()
+  private var hoverBackArmed: Bool = true
 
   func start() {
     let parentPid = getppid()
@@ -1193,8 +1194,26 @@ final class ProjectionCoordinator: @unchecked Sendable {
     }
     _ = AXUIElementSetAttributeValue(targetApp, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     _ = AXUIElementPerformAction(targetWin, kAXRaiseAction as CFString)
+    hoverDshSince = nil
     hoverCooldownUntil = .now() + .milliseconds(220)
+    refreshHoverBackArming()
     transition(to: .liveAttached)
+  }
+
+  private func refreshHoverBackArming() {
+    guard let dshPid, let point = currentPointerLocationQuartz() else {
+      hoverBackArmed = true
+      return
+    }
+    if let tb = lastTargetBounds, tb.width > 12, tb.height > 12, tb.insetBy(dx: 4, dy: 4).contains(point) {
+      hoverBackArmed = true
+      return
+    }
+    if let hit = topmostWindowAt(point), hit.pid == dshPid, hit.layer == 0 {
+      hoverBackArmed = false
+      return
+    }
+    hoverBackArmed = true
   }
 
   private func activateDshWindow() {
@@ -1222,6 +1241,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
       return
     }
     guard pointerMonitorTimer == nil else { return }
+    refreshHoverBackArming()
     let timer = DispatchSource.makeTimerSource(queue: axQueue)
     timer.schedule(deadline: .now() + .milliseconds(16), repeating: .milliseconds(16), leeway: .milliseconds(4))
     timer.setEventHandler { [weak self] in
@@ -1237,6 +1257,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
     hoverDshSince = nil
     lastPointerLocation = nil
     lastPointerSampleTime = nil
+    hoverBackArmed = true
   }
 
   private func pollPointerForHostPreActivation() {
@@ -1251,22 +1272,12 @@ final class ProjectionCoordinator: @unchecked Sendable {
       return
     }
 
-    let now = DispatchTime.now()
-    guard now >= hoverCooldownUntil else {
-      hoverDshSince = nil
-      return
-    }
-
-    if anyMouseButtonPressed() {
-      hoverDshSince = nil
-      return
-    }
-
     guard let point = currentPointerLocationQuartz() else {
       hoverDshSince = nil
       return
     }
 
+    let now = DispatchTime.now()
     var vy = 0.0
     if let prev = lastPointerLocation, let prevTime = lastPointerSampleTime {
       let dt = Double(now.uptimeNanoseconds - prevTime.uptimeNanoseconds) / 1_000_000_000.0
@@ -1278,11 +1289,28 @@ final class ProjectionCoordinator: @unchecked Sendable {
     lastPointerSampleTime = now
 
     if let tb = lastTargetBounds, tb.width > 12, tb.height > 12, tb.insetBy(dx: 4, dy: 4).contains(point) {
+      hoverBackArmed = true
       hoverDshSince = nil
       return
     }
 
     guard let hit = topmostWindowAt(point), hit.pid == dshPid, hit.layer == 0 else {
+      hoverBackArmed = true
+      hoverDshSince = nil
+      return
+    }
+
+    guard hoverBackArmed else {
+      hoverDshSince = nil
+      return
+    }
+
+    guard now >= hoverCooldownUntil else {
+      hoverDshSince = nil
+      return
+    }
+
+    if anyMouseButtonPressed() {
       hoverDshSince = nil
       return
     }
