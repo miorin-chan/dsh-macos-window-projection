@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Abrir app externo",
+    "description": "Incorpora e opera nativamente janelas de aplicativos externos do macOS dentro da área principal do DeepSeek Harness (padrão: Finder)."
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Externe App öffnen",
+    "description": "Bettet externe macOS-App-Fenster mit geringem Overhead nativ im Hauptbereich von DeepSeek Harness ein (Standard: Finder)."
+  }
+}

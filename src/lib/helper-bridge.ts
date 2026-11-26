@@ -1,0 +1,448 @@
+/**
+ * Host-side manager for the macOS Swift projection helper process.
+ *
+ * Keeps the stdio JSON-RPC connection lazy, routes helper events to SSE
+ * subscribers, and deterministically detaches and shuts down on dispose.
+ */
+
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  DEFAULT_SESSION_ID,
+  DEFAULT_TARGET_BUNDLE_ID,
+  shouldTerminateOnCleanup,
+  type BoundSessionInfo,
+  type ConnectRequest,
+  type FocusRequest,
+  type PermissionActionRequest,
+  type PermissionStatus,
+  type PreviewFrame,
+  type ProjectionSnapshot,
+  type ProjectionState,
+  type UpdateRectRequest,
+} from './protocol.js'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const PLUGIN_ROOT = existsSync(resolve(HERE, '../package.json'))
+  ? resolve(HERE, '..')
+  : resolve(HERE, '../..')
+export const DEFAULT_HELPER_PATH = resolve(PLUGIN_ROOT, 'native/bin/dsh-window-projection-helper')
+
+export interface HelperBridgeOptions {
+  readonly helperPath?: string
+  readonly platform?: NodeJS.Platform
+  readonly dshPid?: number
+  readonly spawnImpl?: typeof spawn
+  readonly helperExists?: (path: string) => boolean
+}
+
+interface PendingRpc {
+  readonly resolve: (value: unknown) => void
+  readonly reject: (error: Error) => void
+  readonly timer: ReturnType<typeof setTimeout>
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function initialSnapshot(platform: NodeJS.Platform, dshPid: number | null): ProjectionSnapshot {
+  return {
+    supported: platform === 'darwin',
+    platform,
+    state: 'idle',
+    permissions: { accessibility: false, screenRecording: false },
+    dshPid,
+    dshWindowFound: false,
+    session: null,
+    minSize: null,
+    previewFrame: null,
+    lastError: null,
+  }
+}
+
+/**
+ * Manages the lifecycle and RPC state of the native macOS projection helper.
+ */
+export class HelperBridge {
+  private readonly helperPath: string
+  private readonly platform: NodeJS.Platform
+  private readonly dshPid: number | null
+  private readonly spawnImpl: typeof spawn
+  private readonly helperExists: (path: string) => boolean
+
+  private child: ChildProcessWithoutNullStreams | null = null
+  private stdoutBuffer = ''
+  private nextId = 1
+  private readonly pending = new Map<number, PendingRpc>()
+  private readonly listeners = new Set<(snapshot: ProjectionSnapshot) => void>()
+  private disposed = false
+  private snapshot: ProjectionSnapshot
+
+  constructor(options: HelperBridgeOptions = {}) {
+    this.helperPath = options.helperPath ?? DEFAULT_HELPER_PATH
+    this.platform = options.platform ?? process.platform
+    this.dshPid = options.dshPid ?? (typeof process.ppid === 'number' && process.ppid > 1 ? process.ppid : null)
+    this.spawnImpl = options.spawnImpl ?? spawn
+    this.helperExists = options.helperExists ?? existsSync
+    this.snapshot = initialSnapshot(this.platform, this.dshPid)
+  }
+
+  /** Return the latest snapshot without spawning if unsupported. */
+  currentSnapshot(): ProjectionSnapshot {
+    return this.snapshot
+  }
+
+  /** Subscribe to snapshot updates; immediately emits current snapshot if desired by caller. */
+  subscribe(listener: (snapshot: ProjectionSnapshot) => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  /** Query live permission and window status, spawning the helper on macOS. */
+  async status(): Promise<ProjectionSnapshot> {
+    if (this.platform !== 'darwin') {
+      return this.snapshot
+    }
+    const result = await this.request('status', {})
+    this.applyStatusPayload(result)
+    return this.snapshot
+  }
+
+  /** Attach or launch the requested external application (Finder by default). */
+  async connect(input: ConnectRequest): Promise<ProjectionSnapshot> {
+    this.assertSupported()
+    const result = await this.request('attach', {
+      sessionId: DEFAULT_SESSION_ID,
+      dshPid: this.dshPid,
+      bundleId: input.bundleId || DEFAULT_TARGET_BUNDLE_ID,
+      rect: input.rect,
+      zoomFactor: input.zoomFactor,
+      viewportHeight: input.viewportHeight,
+      initialPath: input.initialPath,
+      autoFocus: input.autoFocus,
+    })
+    this.applyStatusPayload(result)
+    return this.snapshot
+  }
+
+  /** Update the DOM placeholder viewport rect for the active bound window. */
+  async updateRect(input: UpdateRectRequest): Promise<{ ok: true }> {
+    this.assertSupported()
+    await this.request('updateRect', {
+      sessionId: DEFAULT_SESSION_ID,
+      rect: input.rect,
+      zoomFactor: input.zoomFactor,
+      viewportHeight: input.viewportHeight,
+    })
+    return { ok: true }
+  }
+
+  /** Focus and raise the bound external application window. */
+  async focus(input: FocusRequest): Promise<ProjectionSnapshot> {
+    this.assertSupported()
+    const result = await this.request('focus', {
+      sessionId: DEFAULT_SESSION_ID,
+      force: input.force,
+    })
+    this.applyStatusPayload(result)
+    return this.snapshot
+  }
+
+  /** Suspend tracking when the DSH panel unmounts, hides, or enters native fullscreen. */
+  async suspend(): Promise<ProjectionSnapshot> {
+    if (this.platform !== 'darwin' || this.child === null) {
+      return this.snapshot
+    }
+    const result = await this.request('suspend', { sessionId: DEFAULT_SESSION_ID })
+    this.applyStatusPayload(result)
+    return this.snapshot
+  }
+
+  /** Detach the bound window without ever terminating attached commercial apps. */
+  async detach(popOut = false): Promise<ProjectionSnapshot> {
+    if (this.platform !== 'darwin' || this.child === null) {
+      this.snapshot = { ...this.snapshot, state: 'idle', session: null, minSize: null, previewFrame: null }
+      this.publish()
+      return this.snapshot
+    }
+    const currentOwnership = this.snapshot.session?.ownership ?? 'attached'
+    const result = await this.request('detach', {
+      sessionId: DEFAULT_SESSION_ID,
+      popOut,
+      terminateOwned: !popOut && shouldTerminateOnCleanup(currentOwnership),
+    })
+    this.applyStatusPayload(result)
+    this.snapshot = { ...this.snapshot, minSize: null, previewFrame: null }
+    this.publish()
+    return this.snapshot
+  }
+
+  /** Prompt or open macOS System Settings for Accessibility or Screen Recording. */
+  async requestPermissions(input: PermissionActionRequest): Promise<ProjectionSnapshot> {
+    this.assertSupported()
+    const result = await this.request('requestPermissions', { kind: input.kind })
+    this.applyStatusPayload(result)
+    return this.snapshot
+  }
+
+  /** Clean up helper child process and pending requests on plugin unload/HMR. */
+  async dispose(): Promise<void> {
+    if (this.disposed) return
+    this.disposed = true
+
+    if (this.child !== null) {
+      const child = this.child
+      try {
+        await Promise.race([
+          this.detach(false),
+          new Promise((resolve) => setTimeout(resolve, 400)),
+        ])
+      } catch {
+        // Best effort detach before terminating helper process.
+      }
+      this.rejectAllPending(new Error('Window projection bridge disposed.'))
+      this.child = null
+      try {
+        child.kill('SIGTERM')
+      } catch {
+        // Child may already have exited.
+      }
+    }
+    this.listeners.clear()
+  }
+
+  private assertSupported(): void {
+    if (this.disposed) throw new Error('Window projection bridge has been disposed.')
+    if (this.platform !== 'darwin') {
+      throw new Error('Window projection is only available on macOS.')
+    }
+  }
+
+  private ensureChild(): ChildProcessWithoutNullStreams {
+    if (this.child !== null && !this.child.killed && this.child.exitCode === null) {
+      return this.child
+    }
+    if (!this.helperExists(this.helperPath)) {
+      throw new Error(`macOS window helper binary missing at ${this.helperPath}. Run \`npm run build:native\`.`)
+    }
+
+    const child = this.spawnImpl(this.helperPath, [], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    this.child = child
+    this.stdoutBuffer = ''
+
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (chunk: string) => {
+      this.handleStdoutChunk(chunk)
+    })
+
+    child.stderr.setEncoding('utf8')
+    child.stderr.on('data', (chunk: string) => {
+      const message = chunk.trim()
+      if (message !== '') {
+        this.snapshot = {
+          ...this.snapshot,
+          lastError: { code: 'helper-stderr', message },
+        }
+        this.publish()
+      }
+    })
+
+    child.on('exit', () => {
+      if (this.child === child) this.child = null
+      this.rejectAllPending(new Error('macOS window helper exited unexpectedly.'))
+      if (!this.disposed && this.snapshot.state !== 'idle' && this.snapshot.state !== 'detached') {
+        this.snapshot = {
+          ...this.snapshot,
+          state: 'detached',
+          session: null,
+        }
+        this.publish()
+      }
+    })
+
+    return child
+  }
+
+  private request(method: string, params: Record<string, unknown>, timeoutMs = 8000): Promise<unknown> {
+    const child = this.ensureChild()
+    const id = this.nextId++
+    const line = JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'
+
+    return new Promise((resolvePromise, rejectPromise) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id)
+        rejectPromise(new Error(`Helper RPC '${method}' timed out.`))
+      }, timeoutMs)
+
+      this.pending.set(id, { resolve: resolvePromise, reject: rejectPromise, timer })
+      try {
+        child.stdin.write(line)
+      } catch (error) {
+        clearTimeout(timer)
+        this.pending.delete(id)
+        rejectPromise(error instanceof Error ? error : new Error(String(error)))
+      }
+    })
+  }
+
+  private handleStdoutChunk(chunk: string): void {
+    this.stdoutBuffer += chunk
+    let idx = this.stdoutBuffer.indexOf('\n')
+    while (idx >= 0) {
+      const line = this.stdoutBuffer.slice(0, idx).trim()
+      this.stdoutBuffer = this.stdoutBuffer.slice(idx + 1)
+      if (line !== '') this.handleMessageLine(line)
+      idx = this.stdoutBuffer.indexOf('\n')
+    }
+  }
+
+  private handleMessageLine(line: string): void {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(line)
+    } catch {
+      return
+    }
+    if (!isRecord(parsed)) return
+
+    if (typeof parsed.id === 'number') {
+      const entry = this.pending.get(parsed.id)
+      if (!entry) return
+      this.pending.delete(parsed.id)
+      clearTimeout(entry.timer)
+
+      if (isRecord(parsed.error)) {
+        const message = typeof parsed.error.message === 'string' ? parsed.error.message : 'Helper RPC failed.'
+        entry.reject(new Error(message))
+      } else {
+        entry.resolve(parsed.result)
+      }
+      return
+    }
+
+    if (typeof parsed.method === 'string') {
+      this.handleHelperEvent(parsed.method, isRecord(parsed.params) ? parsed.params : {})
+    }
+  }
+
+  private handleHelperEvent(method: string, params: Record<string, unknown>): void {
+    switch (method) {
+      case 'stateChanged':
+        this.applyStatusPayload(params)
+        break
+      case 'permissionStatus':
+        this.snapshot = {
+          ...this.snapshot,
+          permissions: parsePermissions(params, this.snapshot.permissions),
+        }
+        this.publish()
+        break
+      case 'minSizeChanged': {
+        const minWidth = typeof params.minWidth === 'number' ? params.minWidth : undefined
+        const minHeight = typeof params.minHeight === 'number' ? params.minHeight : undefined
+        if (minWidth !== undefined && minHeight !== undefined) {
+          this.snapshot = { ...this.snapshot, minSize: { minWidth, minHeight } }
+          this.publish()
+        }
+        break
+      }
+      case 'previewFrame': {
+        const dataUrl = typeof params.dataUrl === 'string' ? params.dataUrl : undefined
+        const width = typeof params.width === 'number' ? params.width : 0
+        const height = typeof params.height === 'number' ? params.height : 0
+        const sessionId = typeof params.sessionId === 'string' ? params.sessionId : DEFAULT_SESSION_ID
+        if (dataUrl !== undefined && dataUrl.startsWith('data:image/jpeg;base64,')) {
+          const previewFrame: PreviewFrame = { sessionId, mime: 'image/jpeg', width, height, dataUrl }
+          this.snapshot = { ...this.snapshot, previewFrame }
+          this.publish()
+        }
+        break
+      }
+      case 'targetClosed':
+        this.snapshot = {
+          ...this.snapshot,
+          state: 'detached',
+          session: null,
+          previewFrame: null,
+        }
+        this.publish()
+        break
+      case 'error': {
+        const code = typeof params.code === 'string' ? params.code : 'helper-error'
+        const message = typeof params.message === 'string' ? params.message : 'Unknown native helper error.'
+        this.snapshot = {
+          ...this.snapshot,
+          lastError: { code, message },
+        }
+        this.publish()
+        break
+      }
+    }
+  }
+
+  private applyStatusPayload(raw: unknown): void {
+    if (!isRecord(raw)) return
+    const nextState = typeof raw.state === 'string' ? (raw.state as ProjectionState) : this.snapshot.state
+    const permissions = isRecord(raw.permissions)
+      ? parsePermissions(raw.permissions, this.snapshot.permissions)
+      : this.snapshot.permissions
+    const dshPid = typeof raw.dshPid === 'number' ? raw.dshPid : this.snapshot.dshPid
+    const dshWindowFound = typeof raw.dshWindowFound === 'boolean' ? raw.dshWindowFound : this.snapshot.dshWindowFound
+    const session = isRecord(raw.session) ? parseSession(raw.session) : raw.session === null ? null : this.snapshot.session
+
+    this.snapshot = {
+      ...this.snapshot,
+      state: nextState,
+      permissions,
+      dshPid,
+      dshWindowFound,
+      session,
+      ...(nextState === 'liveAttached' ? { previewFrame: null, lastError: null } : {}),
+    }
+    this.publish()
+  }
+
+  private rejectAllPending(error: Error): void {
+    for (const [id, entry] of this.pending.entries()) {
+      clearTimeout(entry.timer)
+      entry.reject(error)
+      this.pending.delete(id)
+    }
+  }
+
+  private publish(): void {
+    for (const listener of this.listeners) {
+      listener(this.snapshot)
+    }
+  }
+}
+
+function parsePermissions(raw: Record<string, unknown>, fallback: PermissionStatus): PermissionStatus {
+  return {
+    accessibility: typeof raw.accessibility === 'boolean' ? raw.accessibility : fallback.accessibility,
+    screenRecording: typeof raw.screenRecording === 'boolean' ? raw.screenRecording : fallback.screenRecording,
+  }
+}
+
+function parseSession(raw: Record<string, unknown>): BoundSessionInfo | null {
+  if (typeof raw.pid !== 'number' || typeof raw.bundleId !== 'string') return null
+  const cap = isRecord(raw.capability) ? raw.capability : {}
+  return {
+    sessionId: typeof raw.sessionId === 'string' ? raw.sessionId : DEFAULT_SESSION_ID,
+    bundleId: raw.bundleId,
+    pid: raw.pid,
+    cgWindowId: typeof raw.cgWindowId === 'number' ? raw.cgWindowId : 0,
+    ownership: raw.ownership === 'owned' ? 'owned' : 'attached',
+    capability: {
+      movable: typeof cap.movable === 'boolean' ? cap.movable : true,
+      resizable: typeof cap.resizable === 'boolean' ? cap.resizable : true,
+    },
+  }
+}

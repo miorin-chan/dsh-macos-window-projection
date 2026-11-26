@@ -1,0 +1,622 @@
+/**
+ * Main-column panel hosting the projected external macOS application window.
+ *
+ * Measures the viewport placeholder inside DSH's main screen area, streams
+ * lifecycle state over `/api/window-projection.*`, and coordinates Finder
+ * alignment, Accessibility permission recovery, fullscreen pause, and
+ * ScreenCaptureKit preview rendering when DSH is in the foreground.
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
+import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
+import { DEFAULT_TARGET_BUNDLE_ID, type ProjectionSnapshot, type SlotRect } from '../lib/protocol.js'
+import { createWindowProjectionApi, ProjectionApiError } from './api.js'
+import type { ExternalAppLocaleKey } from './locales.js'
+
+const STYLES = `
+.dsh-wp-page {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--dsw-font-family);
+}
+
+.dsh-wp-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 48px;
+  box-sizing: border-box;
+  padding: 8px 16px 8px max(16px, var(--dsh-frame-leading-clearance, 16px));
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-base);
+  -webkit-app-region: drag;
+}
+
+.dsh-wp-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  -webkit-app-region: no-drag;
+}
+
+.dsh-wp-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--dsw-alias-label-tertiary);
+}
+
+.dsh-wp-dot[data-tone='live'] {
+  background: var(--dsw-alias-state-success, #22c55e);
+}
+
+.dsh-wp-dot[data-tone='warn'] {
+  background: var(--dsw-alias-state-warning, #f59e0b);
+}
+
+.dsh-wp-dot[data-tone='error'] {
+  background: var(--dsw-alias-state-error, #ef4444);
+}
+
+.dsh-wp-dot[data-tone='active'] {
+  background: var(--dsw-alias-state-business-primary);
+}
+
+.dsh-wp-title {
+  font-size: 13.5px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+}
+
+.dsh-wp-badge {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsh-wp-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  -webkit-app-region: no-drag;
+}
+
+.dsh-wp-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--dsw-alias-border-l3);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.dsh-wp-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.dsh-wp-btn-primary {
+  border-color: var(--dsw-alias-state-business-primary);
+  color: var(--dsw-alias-state-business-primary);
+}
+
+@media (hover: hover) {
+  .dsh-wp-btn:not(:disabled):hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.dsh-wp-btn:not(:disabled):active {
+  background: var(--dsw-alias-interactive-bg-active);
+}
+
+.dsh-wp-btn:focus-visible,
+.dsh-wp-viewport[role='button']:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+.dsh-wp-viewport {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base));
+}
+
+.dsh-wp-viewport[data-clickable='true'] {
+  cursor: pointer;
+}
+
+.dsh-wp-preview {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: top left;
+  user-select: none;
+  pointer-events: none;
+}
+
+.dsh-wp-pill {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+  pointer-events: none;
+}
+
+.dsh-wp-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  max-width: 440px;
+  padding: 24px;
+}
+
+.dsh-wp-card-title {
+  margin: 0;
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.dsh-wp-card-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.dsh-wp-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.dsh-wp-subtle-note {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+`
+
+export type ExternalAppPageProps = PropsRuntime<'main'> & PropsLocale<'dsh-window-projection'>
+
+function measureRect(el: HTMLElement | null): SlotRect | null {
+  if (!el) return null
+  const r = el.getBoundingClientRect()
+  if (!Number.isFinite(r.width) || !Number.isFinite(r.height) || r.width <= 1 || r.height <= 1) {
+    return null
+  }
+  return { x: r.left, y: r.top, width: r.width, height: r.height }
+}
+
+function sameRect(a: SlotRect | null, b: SlotRect | null): boolean {
+  if (!a || !b) return false
+  return Math.abs(a.x - b.x) < 0.5
+    && Math.abs(a.y - b.y) < 0.5
+    && Math.abs(a.width - b.width) < 0.5
+    && Math.abs(a.height - b.height) < 0.5
+}
+
+function readFullscreenAttr(): boolean {
+  if (typeof document === 'undefined') return false
+  return document.documentElement.getAttribute('data-fullscreen') === 'true'
+}
+
+function isDarwinPlatformClient(): boolean {
+  if (typeof document === 'undefined') return false
+  const explicit = document.documentElement.dataset.platform
+  if (explicit !== undefined) return explicit === 'darwin'
+  return typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform)
+}
+
+function toneForState(state: ProjectionSnapshot['state'] | undefined): 'live' | 'warn' | 'error' | 'active' | 'idle' {
+  switch (state) {
+    case 'liveAttached': return 'live'
+    case 'hostActive': return 'active'
+    case 'permissionRequired':
+    case 'suspended': return 'warn'
+    case 'error': return 'error'
+    default: return 'idle'
+  }
+}
+
+function statusKeyForState(state: ProjectionSnapshot['state'] | undefined): ExternalAppLocaleKey {
+  switch (state) {
+    case 'attaching': return 'statusAttaching'
+    case 'liveAttached': return 'statusLive'
+    case 'hostActive': return 'statusHostActive'
+    case 'suspended': return 'statusSuspended'
+    case 'permissionRequired': return 'statusPermission'
+    case 'detached': return 'statusDetached'
+    case 'error': return 'statusError'
+    default: return 'statusIdle'
+  }
+}
+
+export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
+  const api = useMemo(() => createWindowProjectionApi(), [])
+  const viewportRef = useRef<HTMLDivElement | null>(null)
+  const lastRectRef = useRef<SlotRect | null>(null)
+  const connectedOnceRef = useRef(false)
+
+  const [snapshot, setSnapshot] = useState<ProjectionSnapshot | null>(null)
+  const [fullscreen, setFullscreen] = useState<boolean>(readFullscreenAttr)
+  const [desktopAllowed, setDesktopAllowed] = useState<boolean>(isDarwinPlatformClient)
+  const [busy, setBusy] = useState(false)
+  const [localError, setLocalError] = useState<string | null>(null)
+
+  const connectFinder = useCallback(async (autoFocus = true) => {
+    if (!isDarwinPlatformClient() || readFullscreenAttr()) return
+    const rect = measureRect(viewportRef.current)
+    if (!rect) return
+    setBusy(true)
+    setLocalError(null)
+    try {
+      lastRectRef.current = rect
+      const zoomFactor = typeof window !== 'undefined' ? (window.visualViewport?.scale ?? 1) : 1
+      const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : undefined
+      const next = await api.connect({
+        bundleId: DEFAULT_TARGET_BUNDLE_ID,
+        rect,
+        zoomFactor,
+        viewportHeight,
+        autoFocus,
+      })
+      connectedOnceRef.current = true
+      setSnapshot(next)
+      if (!next.supported) setDesktopAllowed(false)
+    } catch (error) {
+      if (error instanceof ProjectionApiError && error.status === 403) {
+        setDesktopAllowed(false)
+      } else {
+        setLocalError(error instanceof Error ? error.message : String(error))
+      }
+    } finally {
+      setBusy(false)
+    }
+  }, [api])
+
+  const syncRect = useCallback(async () => {
+    if (!connectedOnceRef.current || readFullscreenAttr()) return
+    const rect = measureRect(viewportRef.current)
+    if (!rect || sameRect(rect, lastRectRef.current)) return
+    lastRectRef.current = rect
+    const zoomFactor = typeof window !== 'undefined' ? (window.visualViewport?.scale ?? 1) : 1
+    const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 0
+    try {
+      await api.updateRect(rect, zoomFactor, viewportHeight)
+    } catch {
+      // Errors surface via SSE snapshot updates.
+    }
+  }, [api])
+
+  const handleFocus = useCallback(async () => {
+    if (!desktopAllowed || fullscreen) return
+    await syncRect()
+    try {
+      const next = await api.focus({ force: true })
+      setSnapshot(next)
+    } catch (error) {
+      setLocalError(error instanceof Error ? error.message : String(error))
+    }
+  }, [api, desktopAllowed, fullscreen, syncRect])
+
+  const handlePopOut = useCallback(async () => {
+    try {
+      const next = await api.detach(true)
+      connectedOnceRef.current = false
+      setSnapshot(next)
+    } catch (error) {
+      setLocalError(error instanceof Error ? error.message : String(error))
+    }
+  }, [api])
+
+  const handleGrant = useCallback(async (kind: 'accessibility' | 'screenRecording') => {
+    try {
+      const next = await api.requestPermissions(kind)
+      setSnapshot(next)
+    } catch (error) {
+      setLocalError(error instanceof Error ? error.message : String(error))
+    }
+  }, [api])
+
+  useEffect(() => {
+    if (!desktopAllowed) return
+    const stopStream = api.subscribe((next) => {
+      setSnapshot(next)
+      if (!next.supported) setDesktopAllowed(false)
+    })
+
+    const controller = new AbortController()
+    void api.status(controller.signal).then((initial) => {
+      setSnapshot(initial)
+      if (!initial.supported) {
+        setDesktopAllowed(false)
+        return
+      }
+      if (!readFullscreenAttr() && !connectedOnceRef.current) {
+        void connectFinder(true)
+      }
+    }).catch((error) => {
+      if (error instanceof ProjectionApiError && error.status === 403) {
+        setDesktopAllowed(false)
+      }
+    })
+
+    const onPageHide = () => {
+      void api.suspend({ keepalive: true })
+    }
+    window.addEventListener('pagehide', onPageHide)
+    window.addEventListener('beforeunload', onPageHide)
+
+    return () => {
+      controller.abort()
+      stopStream()
+      window.removeEventListener('pagehide', onPageHide)
+      window.removeEventListener('beforeunload', onPageHide)
+      connectedOnceRef.current = false
+      void api.suspend({ keepalive: true })
+    }
+  }, [api, connectFinder, desktopAllowed])
+
+  useEffect(() => {
+    if (!desktopAllowed) return
+    const observer = new MutationObserver(() => {
+      const nextFs = readFullscreenAttr()
+      setFullscreen(nextFs)
+      if (nextFs) {
+        void api.suspend()
+      } else {
+        void connectFinder(false)
+      }
+    })
+    observer.observe(document.documentElement, { attributeFilter: ['data-fullscreen'] })
+    return () => observer.disconnect()
+  }, [api, connectFinder, desktopAllowed])
+
+  useEffect(() => {
+    if (!desktopAllowed) return
+    const el = viewportRef.current
+    if (!el) return
+    const onResize = () => {
+      if (!connectedOnceRef.current && !fullscreen) {
+        void connectFinder(true)
+      } else {
+        void syncRect()
+      }
+    }
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(onResize) : null
+    ro?.observe(el)
+    window.addEventListener('resize', onResize)
+    return () => {
+      ro?.disconnect()
+      window.removeEventListener('resize', onResize)
+    }
+  }, [connectFinder, desktopAllowed, fullscreen, syncRect])
+
+  useEffect(() => {
+    if (!desktopAllowed || snapshot?.state !== 'permissionRequired') return
+    const poll = () => {
+      void api.status().then((next) => {
+        setSnapshot(next)
+        if (next.permissions.accessibility) {
+          void connectFinder(true)
+        }
+      }).catch(() => {})
+    }
+    const timer = window.setInterval(poll, 1000)
+    window.addEventListener('focus', poll)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', poll)
+    }
+  }, [api, connectFinder, desktopAllowed, snapshot?.state])
+
+  const state = snapshot?.state
+  const canInteractViewport = desktopAllowed && !fullscreen && state === 'hostActive'
+  const showMinSize = snapshot?.minSize && lastRectRef.current
+    && (snapshot.minSize.minWidth > lastRectRef.current.width + 2 || snapshot.minSize.minHeight > lastRectRef.current.height + 2)
+
+  return (
+    <div className="dsh-wp-page">
+      <style>{STYLES}</style>
+      <div className="dsh-wp-toolbar">
+        <div className="dsh-wp-identity">
+          <span className="dsh-wp-dot" data-tone={toneForState(state)} aria-hidden="true" />
+          <span className="dsh-wp-title">{t('finderTitle')}</span>
+          <span className="dsh-wp-badge">{t(statusKeyForState(state))}</span>
+          {showMinSize && snapshot?.minSize && (
+            <span className="dsh-wp-badge">
+              {t('hintMinSize', { width: snapshot.minSize.minWidth, height: snapshot.minSize.minHeight })}
+            </span>
+          )}
+        </div>
+        <div className="dsh-wp-actions">
+          {desktopAllowed && !fullscreen && state !== 'permissionRequired' && (
+            state === 'detached' || state === 'idle' || state === 'error' ? (
+              <button
+                type="button"
+                className="dsh-wp-btn dsh-wp-btn-primary"
+                disabled={busy}
+                onClick={() => { void connectFinder(true) }}
+              >
+                {t('actionReconnect')}
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="dsh-wp-btn dsh-wp-btn-primary"
+                  disabled={busy}
+                  onClick={() => { void handleFocus() }}
+                >
+                  {t('actionFocus')}
+                </button>
+                <button
+                  type="button"
+                  className="dsh-wp-btn"
+                  disabled={busy}
+                  onClick={() => { void syncRect() }}
+                >
+                  {t('actionSync')}
+                </button>
+                <button
+                  type="button"
+                  className="dsh-wp-btn"
+                  disabled={busy}
+                  onClick={() => { void handlePopOut() }}
+                >
+                  {t('actionPopOut')}
+                </button>
+              </>
+            )
+          )}
+        </div>
+      </div>
+
+      <div
+        ref={viewportRef}
+        className="dsh-wp-viewport"
+        data-clickable={canInteractViewport ? 'true' : undefined}
+        role={canInteractViewport ? 'button' : undefined}
+        tabIndex={canInteractViewport ? 0 : undefined}
+        onClick={canInteractViewport ? () => { void handleFocus() } : undefined}
+        onKeyDown={canInteractViewport ? (event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            void handleFocus()
+          }
+        } : undefined}
+      >
+        {!desktopAllowed ? (
+          <div className="dsh-wp-card">
+            <p className="dsh-wp-card-title">{t('hintDesktopOnlyTitle')}</p>
+            <p className="dsh-wp-card-desc">{t('hintDesktopOnlyDesc')}</p>
+          </div>
+        ) : fullscreen ? (
+          <div className="dsh-wp-card">
+            <p className="dsh-wp-card-title">{t('hintFullscreenTitle')}</p>
+            <p className="dsh-wp-card-desc">{t('hintFullscreenDesc')}</p>
+            <div className="dsh-wp-card-actions">
+              <button type="button" className="dsh-wp-btn" onClick={() => { void handlePopOut() }}>
+                {t('actionPopOut')}
+              </button>
+            </div>
+          </div>
+        ) : state === 'permissionRequired' ? (
+          <div className="dsh-wp-card">
+            <p className="dsh-wp-card-title">{t('hintPermissionTitle')}</p>
+            <p className="dsh-wp-card-desc">{t('hintPermissionDesc')}</p>
+            <div className="dsh-wp-card-actions">
+              <button
+                type="button"
+                className="dsh-wp-btn dsh-wp-btn-primary"
+                onClick={() => { void handleGrant('accessibility') }}
+              >
+                {t('actionGrantAx')}
+              </button>
+            </div>
+          </div>
+        ) : state === 'detached' || state === 'error' ? (
+          <div className="dsh-wp-card">
+            <p className="dsh-wp-card-title">{t('hintDetachedTitle')}</p>
+            <p className="dsh-wp-card-desc">{localError ?? snapshot?.lastError?.message ?? t('hintDetachedDesc')}</p>
+            <div className="dsh-wp-card-actions">
+              <button
+                type="button"
+                className="dsh-wp-btn dsh-wp-btn-primary"
+                disabled={busy}
+                onClick={() => { void connectFinder(true) }}
+              >
+                {t('actionReconnect')}
+              </button>
+            </div>
+          </div>
+        ) : state === 'hostActive' && snapshot?.previewFrame?.dataUrl ? (
+          <>
+            <img
+              className="dsh-wp-preview"
+              src={snapshot.previewFrame.dataUrl}
+              alt={t('finderTitle')}
+            />
+            <span className="dsh-wp-pill">{t('hintHostActive')}</span>
+          </>
+        ) : state === 'hostActive' ? (
+          <div className="dsh-wp-card">
+            <p className="dsh-wp-card-title">{t('finderTitle')}</p>
+            <p className="dsh-wp-card-desc">{t('hintHostActive')}</p>
+            <div className="dsh-wp-card-actions">
+              <button
+                type="button"
+                className="dsh-wp-btn dsh-wp-btn-primary"
+                onClick={() => { void handleFocus() }}
+              >
+                {t('actionFocus')}
+              </button>
+              {!snapshot?.permissions.screenRecording && (
+                <button
+                  type="button"
+                  className="dsh-wp-btn"
+                  onClick={() => { void handleGrant('screenRecording') }}
+                >
+                  {t('actionGrantScreen')}
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="dsh-wp-card">
+            <p className="dsh-wp-card-title">{t('finderTitle')}</p>
+            <p className="dsh-wp-card-desc">{t('hintLive')}</p>
+            {localError && <span className="dsh-wp-subtle-note">{localError}</span>}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

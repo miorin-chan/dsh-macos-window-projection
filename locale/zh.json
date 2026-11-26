@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "打开外部应用",
+    "description": "在 DeepSeek Harness 主区域低开销嵌入并原生操作 macOS 外部应用窗口（当前默认连接访达 Finder）。"
+  }
+}
