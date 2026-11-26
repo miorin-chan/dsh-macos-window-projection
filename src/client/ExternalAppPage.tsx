@@ -283,6 +283,8 @@ export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const lastRectRef = useRef<SlotRect | null>(null)
   const connectedOnceRef = useRef(false)
+  const connectingRef = useRef(false)
+  const detachedByUserRef = useRef(false)
 
   const [snapshot, setSnapshot] = useState<ProjectionSnapshot | null>(null)
   const [fullscreen, setFullscreen] = useState<boolean>(readFullscreenAttr)
@@ -290,10 +292,14 @@ export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
   const [busy, setBusy] = useState(false)
   const [localError, setLocalError] = useState<string | null>(null)
 
-  const connectFinder = useCallback(async (autoFocus = true) => {
+  const connectFinder = useCallback(async (autoFocus = true, options: { manual?: boolean } = {}) => {
+    const manual = options.manual === true
+    if (manual) detachedByUserRef.current = false
+    if (connectingRef.current || (!manual && detachedByUserRef.current)) return
     if (!isDarwinPlatformClient() || readFullscreenAttr()) return
     const rect = measureRect(viewportRef.current)
     if (!rect) return
+    connectingRef.current = true
     setBusy(true)
     setLocalError(null)
     try {
@@ -317,6 +323,7 @@ export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
         setLocalError(error instanceof Error ? error.message : String(error))
       }
     } finally {
+      connectingRef.current = false
       setBusy(false)
     }
   }, [api])
@@ -347,6 +354,7 @@ export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
   }, [api, desktopAllowed, fullscreen, syncRect])
 
   const handlePopOut = useCallback(async () => {
+    detachedByUserRef.current = true
     try {
       const next = await api.detach(true)
       connectedOnceRef.current = false
@@ -400,6 +408,7 @@ export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
       window.removeEventListener('pagehide', onPageHide)
       window.removeEventListener('beforeunload', onPageHide)
       connectedOnceRef.current = false
+      detachedByUserRef.current = false
       void api.suspend({ keepalive: true })
     }
   }, [api, connectFinder, desktopAllowed])
@@ -424,7 +433,7 @@ export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
     const el = viewportRef.current
     if (!el) return
     const onResize = () => {
-      if (!connectedOnceRef.current && !fullscreen) {
+      if (!connectedOnceRef.current && !detachedByUserRef.current && !fullscreen && snapshot?.state !== 'permissionRequired') {
         void connectFinder(true)
       } else {
         void syncRect()
@@ -437,7 +446,7 @@ export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
       ro?.disconnect()
       window.removeEventListener('resize', onResize)
     }
-  }, [connectFinder, desktopAllowed, fullscreen, syncRect])
+  }, [connectFinder, desktopAllowed, fullscreen, snapshot?.state, syncRect])
 
   useEffect(() => {
     if (!desktopAllowed || snapshot?.state !== 'permissionRequired') return
@@ -483,7 +492,7 @@ export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
                 type="button"
                 className="dsh-wp-btn dsh-wp-btn-primary"
                 disabled={busy}
-                onClick={() => { void connectFinder(true) }}
+                onClick={() => { void connectFinder(true, { manual: true }) }}
               >
                 {t('actionReconnect')}
               </button>
@@ -571,7 +580,7 @@ export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
                 type="button"
                 className="dsh-wp-btn dsh-wp-btn-primary"
                 disabled={busy}
-                onClick={() => { void connectFinder(true) }}
+                onClick={() => { void connectFinder(true, { manual: true }) }}
               >
                 {t('actionReconnect')}
               </button>
