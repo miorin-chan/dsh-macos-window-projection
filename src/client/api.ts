@@ -7,16 +7,18 @@ import type {
   FocusRequest,
   PermissionActionRequest,
   ProjectionSnapshot,
+  ResolveAppResponse,
   SlotRect,
 } from '../lib/protocol.js'
 
 export interface WindowProjectionApi {
   status(signal?: AbortSignal): Promise<ProjectionSnapshot>
+  resolveApp(query: string, signal?: AbortSignal): Promise<ResolveAppResponse>
   connect(input: Partial<ConnectRequest>, signal?: AbortSignal): Promise<ProjectionSnapshot>
-  updateRect(rect: SlotRect, zoomFactor: number, viewportHeight: number): Promise<{ ok: true }>
+  updateRect(rect: SlotRect, zoomFactor: number, viewportHeight: number, sessionId?: string): Promise<{ ok: true }>
   focus(input?: Partial<FocusRequest>): Promise<ProjectionSnapshot>
-  suspend(options?: { keepalive?: boolean }): Promise<ProjectionSnapshot>
-  detach(popOut?: boolean): Promise<ProjectionSnapshot>
+  suspend(options?: { keepalive?: boolean; sessionId?: string }): Promise<ProjectionSnapshot>
+  detach(options?: boolean | { popOut?: boolean; sessionId?: string }): Promise<ProjectionSnapshot>
   requestPermissions(kind: PermissionActionRequest['kind']): Promise<ProjectionSnapshot>
   subscribe(onSnapshot: (snapshot: ProjectionSnapshot) => void): () => void
 }
@@ -81,20 +83,26 @@ export function createWindowProjectionApi(base = ''): WindowProjectionApi {
     status(signal) {
       return get('/api/window-projection.status', signal)
     },
+    resolveApp(query, signal) {
+      return post('/api/window-projection.resolve-app', { query }, { signal })
+    },
     connect(input, signal) {
       return post('/api/window-projection.connect', input, { signal })
     },
-    updateRect(rect, zoomFactor, viewportHeight) {
-      return post('/api/window-projection.rect', { rect, zoomFactor, viewportHeight })
+    updateRect(rect, zoomFactor, viewportHeight, sessionId) {
+      return post('/api/window-projection.rect', { sessionId, rect, zoomFactor, viewportHeight })
     },
     focus(input) {
-      return post('/api/window-projection.focus', { force: input?.force ?? true })
+      return post('/api/window-projection.focus', { sessionId: input?.sessionId, force: input?.force ?? true })
     },
     suspend(options) {
-      return post('/api/window-projection.suspend', {}, { keepalive: options?.keepalive })
+      return post('/api/window-projection.suspend', { sessionId: options?.sessionId }, { keepalive: options?.keepalive })
     },
-    detach(popOut = false) {
-      return post('/api/window-projection.detach', { popOut })
+    detach(options = false) {
+      const body = typeof options === 'boolean'
+        ? { popOut: options }
+        : { popOut: options.popOut ?? false, sessionId: options.sessionId }
+      return post('/api/window-projection.detach', body)
     },
     requestPermissions(kind) {
       return post('/api/window-projection.request-permissions', { kind })

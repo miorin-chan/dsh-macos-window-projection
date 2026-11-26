@@ -1,25 +1,34 @@
 /**
  * Browser half of `dsh-window-projection`.
  *
- * Registers the "Open external app" entry immediately below Plugins in the
- * left sidebar (`sidebar.panellist`, `order: 5`) and mounts the main-column
- * projection viewport (`main` keyed slot) that connects to Finder on macOS.
+ * Registers the Spotlight app-list configuration in Plugin Details (`plugins.bundle.config`)
+ * and dynamically registers one left-sidebar launcher (`sidebar.panellist`, right below
+ * Plugins at order `1 + index * 0.01`) plus one main-column projection viewport (`main`)
+ * for every app in the user's list.
  */
 
+import { createElement } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
+import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
-import type {} from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { DEFAULT_FINDER_APP, panelIdForBundleId, type ConfiguredApp } from '../lib/protocol.js'
+import { createWindowProjectionApi, type WindowProjectionApi } from './api.js'
+import { AppListSettings } from './AppListSettings.js'
+import { APPS_STORAGE_KEY, createAppStore, type AppStore } from './app-store.js'
 import { ExternalAppPage } from './ExternalAppPage.js'
 import { ExternalAppPanelIcon } from './ExternalAppPanelIcon.js'
 import { LABELS, type ExternalAppLocaleKey } from './locales.js'
 
 export const NS = 'dsh-window-projection'
-export const PANEL_ID = 'external-app' as MainPanelId
+export const BUNDLE_ID = '@miorin/dsh-window-projection'
+export const CONFIG_SLOT = 'plugins.bundle.config'
 /** Sits immediately below Plugins (order 0) and above Task manager (order 10). */
-export const PANEL_ORDER = 5
+export const BASE_PANEL_ORDER = 1
+export const PANEL_ORDER_STEP = 0.01
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
@@ -29,27 +38,178 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 export const inject = ['locale', 'slots', 'layout']
 
-export function apply(ctx: Context): void {
+export interface ClientApplyOptions {
+  readonly storage?: Storage
+  readonly api?: WindowProjectionApi
+}
+
+interface MountedAppEntry {
+  readonly app: ConfiguredApp
+  readonly order: number
+  readonly panelId: MainPanelId
+  readonly dispose: () => void
+}
+
+function readableStorage(explicit?: Storage): Storage | undefined {
+  if (explicit !== undefined) return explicit
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function sameAppEntry(left: ConfiguredApp, right: ConfiguredApp): boolean {
+  return left.displayName === right.displayName
+    && left.appPath === right.appPath
+    && left.iconDataUrl === right.iconDataUrl
+}
+
+function isDarwinDesktop(): boolean {
+  if (typeof document === 'undefined') return false
+  const explicit = document.documentElement.dataset.platform
+  if (explicit !== undefined) return explicit === 'darwin'
+  return typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform)
+}
+
+export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
+  const storage = readableStorage(options.storage)
+  const store = createAppStore(storage)
+  const api = options.api ?? createWindowProjectionApi()
+
   ctx.effect(() => ctx.locale.register(NS, LABELS), `${NS}: locale`)
   const t = ctx.locale.bind(NS)
 
   ctx.effect(
-    () => ctx.slots.inject('main', () => ctx.slots.register({
-      name: 'main',
-      key: PANEL_ID,
+    () => ctx.slots.inject(CONFIG_SLOT, () => ctx.slots.register({
+      name: CONFIG_SLOT,
+      key: BUNDLE_ID,
       locale: NS,
-    }, ExternalAppPage)),
-    `${NS}: main`,
+    }, (props: PropsRuntime<typeof CONFIG_SLOT> & PropsLocale<typeof NS>) =>
+      createElement(AppListSettings, { ...props, store, api }))),
+    `${NS}: settings`,
   )
 
-  ctx.effect(
-    () => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
-      name: 'sidebar.panellist',
-      id: PANEL_ID,
-      order: PANEL_ORDER,
-      label: () => t('panel'),
-      locale: NS,
-    }, ExternalAppPanelIcon)),
-    `${NS}: sidebar`,
-  )
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    ctx.effect(() => {
+      const onStorage = (event: StorageEvent) => {
+        if (event.key === APPS_STORAGE_KEY || event.key === null) {
+          store.sync()
+        }
+      }
+      window.addEventListener('storage', onStorage)
+      return () => {
+        window.removeEventListener('storage', onStorage)
+      }
+    }, `${NS}: storage sync`)
+  }
+
+  ctx.effect(() => {
+    const mounted = new Map<string, MountedAppEntry>()
+
+    const registerAppSlots = (app: ConfiguredApp, order: number): MountedAppEntry => {
+      const panelId = panelIdForBundleId(app.bundleId) as MainPanelId
+      const disposeMain = ctx.slots.inject('main', () => ctx.slots.register({
+        name: 'main',
+        key: panelId,
+        locale: NS,
+      }, (props: PropsRuntime<'main'> & PropsLocale<typeof NS>) =>
+        createElement(ExternalAppPage, { ...props, app })))
+
+      const disposeSidebar = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+        name: 'sidebar.panellist',
+        id: panelId,
+        order,
+        label: () => t('openApp', { name: app.displayName }),
+        locale: NS,
+      }, (props: PropsRuntime<'sidebar.panellist'>) =>
+        createElement(ExternalAppPanelIcon, { ...props, iconDataUrl: app.iconDataUrl })))
+
+      return {
+        app,
+        order,
+        panelId,
+        dispose: () => {
+          disposeSidebar()
+          disposeMain()
+        },
+      }
+    }
+
+    const activePanelId = (): MainPanelId | null => {
+      try {
+        return ctx.layout.panelInfo?.getSnapshot()?.activePanelId ?? null
+      } catch {
+        return null
+      }
+    }
+
+    const reconcile = () => {
+      const apps = store.getSnapshot()
+      const desiredIds = new Set(apps.map((app) => app.bundleId))
+
+      for (const [bundleId, existing] of mounted.entries()) {
+        if (!desiredIds.has(bundleId)) {
+          if (activePanelId() === existing.panelId) {
+            try {
+              ctx.layout.selectPanel(null)
+            } catch {
+              // Ignore if layout is disposing.
+            }
+          }
+          existing.dispose()
+          mounted.delete(bundleId)
+          void api.detach({ popOut: false, sessionId: existing.panelId }).catch(() => {})
+        }
+      }
+
+      apps.forEach((app, index) => {
+        const order = Number((BASE_PANEL_ORDER + index * PANEL_ORDER_STEP).toFixed(4))
+        const existing = mounted.get(app.bundleId)
+        if (existing) {
+          if (existing.order === order && sameAppEntry(existing.app, app)) return
+          existing.dispose()
+          mounted.delete(app.bundleId)
+        }
+        mounted.set(app.bundleId, registerAppSlots(app, order))
+      })
+    }
+
+    reconcile()
+    const unsubscribe = store.subscribe(reconcile)
+
+    // Hydrate the seeded default Finder entry with its localized name & macOS icon once.
+    const defaultFinder = store.getSnapshot().find((item) => item.bundleId === DEFAULT_FINDER_APP.bundleId)
+    if (defaultFinder !== undefined && defaultFinder.iconDataUrl === undefined && isDarwinDesktop()) {
+      void api.resolveApp(defaultFinder.query).then((resolved) => {
+        if (resolved.found) {
+          store.update(defaultFinder.id, {
+            displayName: resolved.displayName,
+            appPath: resolved.appPath,
+            ...(resolved.iconDataUrl !== undefined ? { iconDataUrl: resolved.iconDataUrl } : {}),
+          })
+        }
+      }).catch(() => {})
+    }
+
+    return () => {
+      unsubscribe()
+      for (const entry of mounted.values()) {
+        if (activePanelId() === entry.panelId) {
+          try {
+            ctx.layout.selectPanel(null)
+          } catch {
+            // Ignore if layout is disposing.
+          }
+        }
+        entry.dispose()
+      }
+      mounted.clear()
+    }
+  }, `${NS}: dynamic app panels`)
+}
+
+export const __test = {
+  APPS_STORAGE_KEY,
+  createAppStore,
 }

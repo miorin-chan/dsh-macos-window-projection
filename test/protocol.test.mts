@@ -2,12 +2,17 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   computeTargetFrame,
+  DEFAULT_FINDER_APP,
   DEFAULT_TARGET_BUNDLE_ID,
   isLocalDesktopRequest,
   isLoopbackHostHeader,
+  normalizeConfiguredApps,
+  panelIdForBundleId,
   parseConnectRequest,
   parseFocusRequest,
   parsePermissionActionRequest,
+  parseResolveAppRequest,
+  parseSessionActionRequest,
   parseSlotRect,
   parseUpdateRectRequest,
   shouldTerminateOnCleanup,
@@ -79,14 +84,42 @@ test('shouldTerminateOnCleanup never terminates attached commercial apps', () =>
   assert.equal(shouldTerminateOnCleanup('attached'), false)
 })
 
+test('panelIdForBundleId and normalizeConfiguredApps deduplicate and drop invalid rows', () => {
+  assert.equal(panelIdForBundleId('com.apple.calculator'), 'external-app:com.apple.calculator')
+
+  const apps = normalizeConfiguredApps([
+    DEFAULT_FINDER_APP,
+    { ...DEFAULT_FINDER_APP, displayName: 'Duplicate Finder' },
+    { bundleId: 'com.apple.calculator', displayName: 'Calculator', appPath: '/System/Applications/Calculator.app', iconDataUrl: 'data:image/png;base64,AAA' },
+    { bundleId: '', displayName: 'Missing ID', appPath: '/Applications/Bad.app' },
+    { bundleId: 'com.bad.icon', displayName: 'Bad Icon', appPath: '/Applications/Good.app', iconDataUrl: 'http://evil.example/a.png' },
+    'not-an-object',
+  ])
+
+  assert.equal(apps.length, 3)
+  assert.equal(apps[0]!.bundleId, 'com.apple.finder')
+  assert.equal(apps[1]!.bundleId, 'com.apple.calculator')
+  assert.equal(apps[1]!.iconDataUrl, 'data:image/png;base64,AAA')
+  assert.equal(apps[2]!.bundleId, 'com.bad.icon')
+  assert.equal(apps[2]!.iconDataUrl, undefined)
+})
+
 test('request validators accept valid payloads and reject invalid inputs', () => {
   assert.deepEqual(parseConnectRequest(undefined), {
     bundleId: DEFAULT_TARGET_BUNDLE_ID,
     zoomFactor: 1,
     autoFocus: true,
   })
-  assert.deepEqual(parseConnectRequest({ rect: { x: 10, y: 20, width: 400, height: 300 }, zoomFactor: 1.5 }), {
-    bundleId: DEFAULT_TARGET_BUNDLE_ID,
+  assert.deepEqual(parseConnectRequest({
+    sessionId: 'external-app:com.apple.calculator',
+    bundleId: 'com.apple.calculator',
+    appPath: '/System/Applications/Calculator.app',
+    rect: { x: 10, y: 20, width: 400, height: 300 },
+    zoomFactor: 1.5,
+  }), {
+    sessionId: 'external-app:com.apple.calculator',
+    bundleId: 'com.apple.calculator',
+    appPath: '/System/Applications/Calculator.app',
     rect: { x: 10, y: 20, width: 400, height: 300 },
     zoomFactor: 1.5,
     viewportHeight: undefined,
@@ -94,13 +127,22 @@ test('request validators accept valid payloads and reject invalid inputs', () =>
     autoFocus: true,
   })
 
+  assert.deepEqual(parseResolveAppRequest({ query: '  计算器  ' }), { query: '计算器' })
+  assert.equal(parseResolveAppRequest({ query: '   ' }), undefined)
+  assert.equal(parseResolveAppRequest({}), undefined)
+
+  assert.deepEqual(parseSessionActionRequest({ sessionId: 's1', popOut: true }), { sessionId: 's1', popOut: true })
+  assert.equal(parseSessionActionRequest({ sessionId: '   ' }), undefined)
+  assert.equal(parseSessionActionRequest({ popOut: 'yes' }), undefined)
+
   assert.equal(parseSlotRect({ x: 0, y: 0, width: 0, height: 100 }), undefined)
   assert.equal(parseSlotRect({ x: Number.NaN, y: 0, width: 100, height: 100 }), undefined)
   assert.equal(parseConnectRequest({ bundleId: '   ' }), undefined)
+  assert.equal(parseConnectRequest({ sessionId: '   ' }), undefined)
   assert.equal(parseConnectRequest({ zoomFactor: 10 }), undefined)
-  assert.equal(parseUpdateRectRequest({ rect: { x: 0, y: 0, width: 500, height: 400 } })?.zoomFactor, 1)
+  assert.equal(parseUpdateRectRequest({ sessionId: 's1', rect: { x: 0, y: 0, width: 500, height: 400 } })?.sessionId, 's1')
   assert.equal(parseUpdateRectRequest({ rect: { x: 0, y: 0, width: 1, height: 400 } }), undefined)
-  assert.deepEqual(parseFocusRequest({ force: false }), { force: false })
+  assert.deepEqual(parseFocusRequest({ sessionId: 's2', force: false }), { sessionId: 's2', force: false })
   assert.equal(parseFocusRequest({ force: 'yes' }), undefined)
   assert.deepEqual(parsePermissionActionRequest({ kind: 'accessibility' }), { kind: 'accessibility' })
   assert.equal(parsePermissionActionRequest({ kind: 'camera' }), undefined)

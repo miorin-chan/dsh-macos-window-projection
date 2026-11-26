@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "外部アプリを開く",
-    "description": "macOS の外部アプリウィンドウを DeepSeek Harness のメイン領域に低負荷で埋め込み、ネイティブに操作します（現在 Finder を既定接続）。"
+    "description": "プラグイン詳細ページで Spotlight 名からアプリを一覧に追加し、左上の各ボタンから DeepSeek Harness のメイン領域で操作できます。"
   }
 }

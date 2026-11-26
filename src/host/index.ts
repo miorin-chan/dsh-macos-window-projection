@@ -2,9 +2,9 @@
  * Host half of `dsh-window-projection`.
  *
  * Registers owner-only loopback routes under `/api/window-projection.*` to
- * drive the macOS Swift window helper and stream projection state over SSE.
- * All helper lifecycles and routes are bound to `ctx.effect` so disabling or
- * reloading the plugin cleans up cleanly without terminating attached apps.
+ * resolve Spotlight apps, drive the macOS Swift window helper, and stream
+ * projection state over SSE. All helper lifecycles and routes are bound to
+ * `ctx.effect` so disabling or reloading the plugin cleans up cleanly.
  */
 
 import type { Context } from '@deepseek-ai/cordis'
@@ -14,6 +14,8 @@ import {
   parseConnectRequest,
   parseFocusRequest,
   parsePermissionActionRequest,
+  parseResolveAppRequest,
+  parseSessionActionRequest,
   parseUpdateRectRequest,
   type ProjectionSnapshot,
 } from '../lib/protocol.js'
@@ -128,6 +130,18 @@ export function createRouteHandlers(bridge: HelperBridge) {
       })
     },
 
+    async resolveApp(request: Request): Promise<Response> {
+      const raw = await readJsonBody(request)
+      if (!raw.ok) return errorResponse('invalid-json', 'Request body must be valid JSON.', 400)
+      const parsed = parseResolveAppRequest(raw.value)
+      if (!parsed) return errorResponse('invalid-request', 'Expected non-empty Spotlight app query.', 400)
+      try {
+        return jsonResponse(await bridge.resolveApp(parsed.query))
+      } catch (error) {
+        return errorResponse('resolve-failed', error instanceof Error ? error.message : String(error), 500)
+      }
+    },
+
     async connect(request: Request): Promise<Response> {
       const raw = await readJsonBody(request)
       if (!raw.ok) return errorResponse('invalid-json', 'Request body must be valid JSON.', 400)
@@ -164,9 +178,13 @@ export function createRouteHandlers(bridge: HelperBridge) {
       }
     },
 
-    async suspend(): Promise<Response> {
+    async suspend(request: Request): Promise<Response> {
+      const raw = await readJsonBody(request)
+      if (!raw.ok) return errorResponse('invalid-json', 'Request body must be valid JSON.', 400)
+      const parsed = parseSessionActionRequest(raw.value)
+      if (!parsed) return errorResponse('invalid-request', 'Invalid suspend payload.', 400)
       try {
-        return jsonResponse(await bridge.suspend())
+        return jsonResponse(await bridge.suspend(parsed))
       } catch (error) {
         return errorResponse('suspend-failed', error instanceof Error ? error.message : String(error), 500)
       }
@@ -174,11 +192,11 @@ export function createRouteHandlers(bridge: HelperBridge) {
 
     async detach(request: Request): Promise<Response> {
       const raw = await readJsonBody(request)
-      const popOut = raw.ok && typeof raw.value === 'object' && raw.value !== null && 'popOut' in raw.value
-        ? raw.value.popOut === true
-        : false
+      if (!raw.ok) return errorResponse('invalid-json', 'Request body must be valid JSON.', 400)
+      const parsed = parseSessionActionRequest(raw.value)
+      if (!parsed) return errorResponse('invalid-request', 'Invalid detach payload.', 400)
       try {
-        return jsonResponse(await bridge.detach(popOut))
+        return jsonResponse(await bridge.detach(parsed))
       } catch (error) {
         return errorResponse('detach-failed', error instanceof Error ? error.message : String(error), 500)
       }
@@ -213,10 +231,11 @@ export function apply(ctx: Context, config?: HostConfig, deps: HostRouteDependen
   const routes: readonly { path: string; method: ConnectionFetchMethod; handle: (req: Request) => Response | Promise<Response> }[] = [
     { path: '/api/window-projection.status', method: 'GET', handle: () => handlers.status() },
     { path: '/api/window-projection.events', method: 'GET', handle: (req) => handlers.events(req, lifetime.signal) },
+    { path: '/api/window-projection.resolve-app', method: 'POST', handle: (req) => handlers.resolveApp(req) },
     { path: '/api/window-projection.connect', method: 'POST', handle: (req) => handlers.connect(req) },
     { path: '/api/window-projection.rect', method: 'POST', handle: (req) => handlers.rect(req) },
     { path: '/api/window-projection.focus', method: 'POST', handle: (req) => handlers.focus(req) },
-    { path: '/api/window-projection.suspend', method: 'POST', handle: () => handlers.suspend() },
+    { path: '/api/window-projection.suspend', method: 'POST', handle: (req) => handlers.suspend(req) },
     { path: '/api/window-projection.detach', method: 'POST', handle: (req) => handlers.detach(req) },
     { path: '/api/window-projection.request-permissions', method: 'POST', handle: (req) => handlers.requestPermissions(req) },
   ]

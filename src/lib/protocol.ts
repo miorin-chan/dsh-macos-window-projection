@@ -1,6 +1,6 @@
 /**
- * Shared domain types, coordinate math, security guards, and payload validators
- * for the macOS external window projection Host/Client bridge.
+ * Shared domain types, coordinate math, security guards, app normalization,
+ * and payload validators for the macOS external window projection bridge.
  */
 
 /** Logical pixel rectangle measured in the Host Web viewport. */
@@ -64,6 +64,29 @@ export interface PreviewFrame {
   readonly dataUrl: string
 }
 
+/** Configured external application entry persisted by the Client UI. */
+export interface ConfiguredApp {
+  readonly id: string
+  readonly query: string
+  readonly displayName: string
+  readonly bundleId: string
+  readonly appPath: string
+  readonly iconDataUrl?: string
+}
+
+/** Matched macOS `.app` bundle returned by Spotlight/bundle resolution. */
+export interface ResolvedApp {
+  readonly found: true
+  readonly query: string
+  readonly displayName: string
+  readonly bundleName: string
+  readonly bundleId: string
+  readonly appPath: string
+  readonly iconDataUrl?: string
+}
+
+export type ResolveAppResponse = ResolvedApp | { readonly found: false; readonly query: string }
+
 /** Full status snapshot sent to the DSH Client UI. */
 export interface ProjectionSnapshot {
   readonly supported: boolean
@@ -80,7 +103,9 @@ export interface ProjectionSnapshot {
 
 /** Connect request parsed from HTTP POST body. */
 export interface ConnectRequest {
+  readonly sessionId?: string
   readonly bundleId: string
+  readonly appPath?: string
   readonly rect?: SlotRect
   readonly zoomFactor: number
   readonly viewportHeight?: number
@@ -90,6 +115,7 @@ export interface ConnectRequest {
 
 /** Rect update request parsed from HTTP POST body. */
 export interface UpdateRectRequest {
+  readonly sessionId?: string
   readonly rect: SlotRect
   readonly zoomFactor: number
   readonly viewportHeight?: number
@@ -97,7 +123,19 @@ export interface UpdateRectRequest {
 
 /** Focus request parsed from HTTP POST body. */
 export interface FocusRequest {
+  readonly sessionId?: string
   readonly force: boolean
+}
+
+/** Suspend or detach request parsed from HTTP POST body. */
+export interface SessionActionRequest {
+  readonly sessionId?: string
+  readonly popOut?: boolean
+}
+
+/** Resolve-app request parsed from HTTP POST body. */
+export interface ResolveAppRequest {
+  readonly query: string
 }
 
 /** Permission request parsed from HTTP POST body. */
@@ -106,7 +144,20 @@ export interface PermissionActionRequest {
 }
 
 export const DEFAULT_TARGET_BUNDLE_ID = 'com.apple.finder'
-export const DEFAULT_SESSION_ID = 'finder-primary'
+export const DEFAULT_SESSION_ID = 'external-app:com.apple.finder'
+
+export const DEFAULT_FINDER_APP: ConfiguredApp = {
+  id: DEFAULT_TARGET_BUNDLE_ID,
+  query: 'Finder',
+  displayName: 'Finder',
+  bundleId: DEFAULT_TARGET_BUNDLE_ID,
+  appPath: '/System/Library/CoreServices/Finder.app',
+}
+
+/** Stable sidebar & main-slot key for one configured macOS bundle identifier. */
+export function panelIdForBundleId(bundleId: string): string {
+  return `external-app:${bundleId}`
+}
 
 const LOOPBACK_HOSTS = new Set(['dsh.internal', 'localhost', '127.0.0.1', '[::1]'])
 
@@ -116,6 +167,45 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function finiteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function optionalNonEmptyString(value: unknown): string | undefined | null {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed === '' ? null : trimmed
+}
+
+/** Normalize and deduplicate a persisted array of configured external apps. */
+export function normalizeConfiguredApps(raw: unknown): ConfiguredApp[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const result: ConfiguredApp[] = []
+  for (const item of raw) {
+    if (!isRecord(item)) continue
+    const bundleId = optionalNonEmptyString(item.bundleId)
+    const displayName = optionalNonEmptyString(item.displayName)
+    const appPath = optionalNonEmptyString(item.appPath)
+    if (!bundleId || !displayName || !appPath) continue
+    if (seen.has(bundleId)) continue
+    seen.add(bundleId)
+
+    const id = optionalNonEmptyString(item.id) ?? bundleId
+    const query = optionalNonEmptyString(item.query) ?? displayName
+    const iconDataUrl = typeof item.iconDataUrl === 'string' && item.iconDataUrl.startsWith('data:image/')
+      ? item.iconDataUrl
+      : undefined
+
+    result.push({
+      id,
+      query,
+      displayName,
+      bundleId,
+      appPath,
+      ...(iconDataUrl !== undefined ? { iconDataUrl } : {}),
+    })
+  }
+  return result
 }
 
 /**
@@ -140,11 +230,17 @@ export function parseConnectRequest(raw: unknown): ConnectRequest | undefined {
   }
   if (!isRecord(raw)) return undefined
 
+  const sessionId = optionalNonEmptyString(raw.sessionId)
+  if (sessionId === null) return undefined
+
   let bundleId = DEFAULT_TARGET_BUNDLE_ID
   if (raw.bundleId !== undefined) {
     if (typeof raw.bundleId !== 'string' || raw.bundleId.trim() === '') return undefined
     bundleId = raw.bundleId.trim()
   }
+
+  const appPath = optionalNonEmptyString(raw.appPath)
+  if (appPath === null) return undefined
 
   let rect: SlotRect | undefined
   if (raw.rect !== undefined) {
@@ -178,12 +274,15 @@ export function parseConnectRequest(raw: unknown): ConnectRequest | undefined {
     autoFocus = raw.autoFocus
   }
 
-  return { bundleId, rect, zoomFactor, viewportHeight, initialPath, autoFocus }
+  return { sessionId, bundleId, appPath, rect, zoomFactor, viewportHeight, initialPath, autoFocus }
 }
 
 /** Validate a `/api/window-projection.rect` payload. */
 export function parseUpdateRectRequest(raw: unknown): UpdateRectRequest | undefined {
   if (!isRecord(raw)) return undefined
+  const sessionId = optionalNonEmptyString(raw.sessionId)
+  if (sessionId === null) return undefined
+
   const rect = parseSlotRect(raw.rect)
   if (rect === undefined) return undefined
 
@@ -201,15 +300,35 @@ export function parseUpdateRectRequest(raw: unknown): UpdateRectRequest | undefi
     viewportHeight = parsedHeight
   }
 
-  return { rect, zoomFactor, viewportHeight }
+  return { sessionId, rect, zoomFactor, viewportHeight }
 }
 
 /** Validate a `/api/window-projection.focus` payload. */
 export function parseFocusRequest(raw: unknown): FocusRequest | undefined {
   if (raw === undefined || raw === null) return { force: true }
   if (!isRecord(raw)) return undefined
+  const sessionId = optionalNonEmptyString(raw.sessionId)
+  if (sessionId === null) return undefined
   if (raw.force !== undefined && typeof raw.force !== 'boolean') return undefined
-  return { force: raw.force ?? true }
+  return { sessionId, force: raw.force ?? true }
+}
+
+/** Validate `/api/window-projection.suspend` and `/api/window-projection.detach` payloads. */
+export function parseSessionActionRequest(raw: unknown): SessionActionRequest | undefined {
+  if (raw === undefined || raw === null) return {}
+  if (!isRecord(raw)) return undefined
+  const sessionId = optionalNonEmptyString(raw.sessionId)
+  if (sessionId === null) return undefined
+  if (raw.popOut !== undefined && typeof raw.popOut !== 'boolean') return undefined
+  return { sessionId, popOut: raw.popOut }
+}
+
+/** Validate a `/api/window-projection.resolve-app` payload. */
+export function parseResolveAppRequest(raw: unknown): ResolveAppRequest | undefined {
+  if (!isRecord(raw)) return undefined
+  const query = optionalNonEmptyString(raw.query)
+  if (!query) return undefined
+  return { query }
 }
 
 /** Validate a `/api/window-projection.request-permissions` payload. */

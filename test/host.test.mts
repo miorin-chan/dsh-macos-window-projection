@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { apply } from '../index.js'
-import type { ProjectionSnapshot } from '../lib/protocol.js'
+import type { ProjectionSnapshot, ResolveAppResponse } from '../lib/protocol.js'
 
 interface RegisteredRoute {
   readonly path: string
@@ -20,7 +20,7 @@ function makeFakeBridge() {
     dshPid: 1000,
     dshWindowFound: true,
     session: {
-      sessionId: 'finder-primary',
+      sessionId: 'external-app:com.apple.finder',
       bundleId: 'com.apple.finder',
       pid: 770,
       cgWindowId: 42,
@@ -39,6 +39,17 @@ function makeFakeBridge() {
       calls.push({ method: 'status' })
       return snapshot
     },
+    async resolveApp(query: string): Promise<ResolveAppResponse> {
+      calls.push({ method: 'resolveApp', arg: query })
+      return {
+        found: true,
+        query,
+        displayName: 'Calculator',
+        bundleName: 'Calculator',
+        bundleId: 'com.apple.calculator',
+        appPath: '/System/Applications/Calculator.app',
+      }
+    },
     async connect(input: unknown) {
       calls.push({ method: 'connect', arg: input })
       return snapshot
@@ -51,12 +62,12 @@ function makeFakeBridge() {
       calls.push({ method: 'focus', arg: input })
       return snapshot
     },
-    async suspend() {
-      calls.push({ method: 'suspend' })
+    async suspend(input: unknown) {
+      calls.push({ method: 'suspend', arg: input })
       return { ...snapshot, state: 'suspended' as const }
     },
-    async detach(popOut: boolean) {
-      calls.push({ method: 'detach', arg: popOut })
+    async detach(input: unknown) {
+      calls.push({ method: 'detach', arg: input })
       return { ...snapshot, state: 'detached' as const, session: null }
     },
     async requestPermissions(input: unknown) {
@@ -95,24 +106,43 @@ function makeFakeHostCtx() {
   return { ctx, effects, routes }
 }
 
-test('Host registers all routes, blocks remote Host headers, defaults connect to Finder, and disposes cleanly', async () => {
+test('Host registers all routes, resolves Spotlight apps, blocks remote Host headers, and disposes cleanly', async () => {
   const { ctx, effects, routes } = makeFakeHostCtx()
   const { bridge, calls, isDisposed } = makeFakeBridge()
 
   apply(ctx as never, undefined, { bridge: bridge as never })
 
-  assert.equal(routes.size, 8)
-  const connectRoute = routes.get('/api/window-projection.connect')
-  assert.ok(connectRoute)
+  assert.equal(routes.size, 9)
+  const connectRoute = routes.get('/api/window-projection.connect')!
+  const resolveRoute = routes.get('/api/window-projection.resolve-app')!
 
   // Remote Tailnet Host header must be rejected with 403 before calling bridge.
-  const remoteRes = await connectRoute.fetch(new Request('http://dsh.internal/api/window-projection.connect', {
+  const remoteRes = await resolveRoute.fetch(new Request('http://dsh.internal/api/window-projection.resolve-app', {
     method: 'POST',
     headers: { host: 'macbook.tailnet.ts.net', 'content-type': 'application/json' },
-    body: '{}',
+    body: JSON.stringify({ query: 'Calculator' }),
   }))
   assert.equal(remoteRes.status, 403)
   assert.equal(calls.length, 0)
+
+  // Empty Spotlight query returns 400.
+  const badResolveRes = await resolveRoute.fetch(new Request('http://dsh.internal/api/window-projection.resolve-app', {
+    method: 'POST',
+    headers: { host: '127.0.0.1:4192', 'content-type': 'application/json' },
+    body: JSON.stringify({ query: '   ' }),
+  }))
+  assert.equal(badResolveRes.status, 400)
+
+  // Valid Spotlight query resolves via bridge.
+  const okResolveRes = await resolveRoute.fetch(new Request('http://dsh.internal/api/window-projection.resolve-app', {
+    method: 'POST',
+    headers: { host: '127.0.0.1:4192', 'content-type': 'application/json' },
+    body: JSON.stringify({ query: '计算器' }),
+  }))
+  assert.equal(okResolveRes.status, 200)
+  const resolvedJson = await okResolveRes.json() as { found: boolean; bundleId: string }
+  assert.equal(resolvedJson.found, true)
+  assert.equal(resolvedJson.bundleId, 'com.apple.calculator')
 
   // Invalid rect payload returns 400.
   const rectRoute = routes.get('/api/window-projection.rect')!
@@ -130,7 +160,17 @@ test('Host registers all routes, blocks remote Host headers, defaults connect to
     body: '{}',
   }))
   assert.equal(okConnectRes.status, 200)
-  assert.equal((calls[0]?.arg as { bundleId: string }).bundleId, 'com.apple.finder')
+  assert.equal((calls[1]?.arg as { bundleId: string }).bundleId, 'com.apple.finder')
+
+  // Detach passes sessionId and popOut through.
+  const detachRoute = routes.get('/api/window-projection.detach')!
+  const detachRes = await detachRoute.fetch(new Request('http://dsh.internal/api/window-projection.detach', {
+    method: 'POST',
+    headers: { host: '127.0.0.1:4192', 'content-type': 'application/json' },
+    body: JSON.stringify({ sessionId: 'external-app:com.apple.calculator', popOut: true }),
+  }))
+  assert.equal(detachRes.status, 200)
+  assert.deepEqual(calls[2]?.arg, { sessionId: 'external-app:com.apple.calculator', popOut: true })
 
   // Teardown disposes bridge and removes every registered route.
   for (const effect of effects) await effect.dispose()

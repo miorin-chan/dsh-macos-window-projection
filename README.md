@@ -2,14 +2,15 @@
 
 [简体中文](README.zh.md)
 
-Embeds and operates macOS external app windows inside DeepSeek Harness (Finder MVP).
+Configure macOS applications by Spotlight name in the plugin detail page, add a quick launcher
+for each app below **Plugins** in the left sidebar, and operate their live windows inside DeepSeek Harness.
 
 ## Requirements
 
 - macOS with DeepSeek Harness 0.2.2-rc.5 or newer (local desktop only;
   remote browser sessions disable window projection).
 - Xcode Command Line Tools (`swiftc`) to compile the native macOS helper when building from source.
-- macOS **Accessibility** permission (required to align and focus the external window).
+- macOS **Accessibility** permission (required to align and focus external windows).
 - macOS **Screen Recording** permission (optional; captures a static preview inside DSH
   when DSH moves to the foreground).
 
@@ -23,17 +24,19 @@ Disable it in **Plugins** to unload and detach cleanly.
 
 ## Use
 
-- Click **Open external app** (**打开外部应用**) directly below **Plugins** in the left sidebar.
-- The main screen area automatically opens or attaches a standard **Finder** window and aligns it 1:1 over the viewport.
+- Open the **dsh-window-projection** detail page under **Plugins**, type the Spotlight name of any macOS app
+  (for example `Finder`, `访达`, `Calculator`, `计算器`, `Cursor`, `WeChat`), and click **Add**.
+- Each configured app appears as **Open <App>** directly below **Plugins** in the top-left sidebar with its macOS icon.
+- Click any launcher to open or attach that app's window 1:1 in DSH's main screen area.
 - If macOS Accessibility permission is not yet granted, follow the in-panel button to enable **DeepSeek Harness**
   in System Settings and switch back (no restart required).
-- When DSH becomes active (or shows dialogs/menus), click the viewport or **Focus Finder** to bring Finder back
-  into interactive control; use **Pop out** to release Finder without closing it.
+- When DSH becomes active (or shows dialogs/menus), click the viewport or **Focus <App>**
+  to bring the app back into interactive control; use **Pop out** to release the window without terminating the app.
 
 ## Limitations
 
 - Interactive mode keeps a 1:1 unscaled rectangular region and briefly switches the macOS top menu bar
-  to Finder while Finder is focused.
+  to the target app while it is focused.
 - macOS native fullscreen isolates DSH in its own Space, so projection automatically pauses with a notice
   until DSH leaves native fullscreen.
 

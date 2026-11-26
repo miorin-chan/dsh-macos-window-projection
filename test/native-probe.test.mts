@@ -17,3 +17,25 @@ test('compiled Swift helper --probe reports valid darwin JSON', { skip: process.
   assert.equal(typeof parsed.screenRecording, 'boolean')
   assert.equal(typeof parsed.finderRunning, 'boolean')
 })
+
+test('compiled Swift helper --resolve resolves Spotlight English/Chinese app names and rejects missing apps', {
+  skip: process.platform !== 'darwin',
+}, () => {
+  for (const [query, expectedBundleId] of [
+    ['Finder', 'com.apple.finder'],
+    ['访达', 'com.apple.finder'],
+    ['Calculator', 'com.apple.calculator'],
+    ['计算器', 'com.apple.calculator'],
+  ] as const) {
+    const out = execFileSync(HELPER, ['--resolve', query], { encoding: 'utf8' }).trim()
+    const parsed = JSON.parse(out) as Record<string, unknown>
+    assert.equal(parsed.found, true, `expected ${query} to resolve`)
+    assert.equal(parsed.bundleId, expectedBundleId)
+    assert.equal(typeof parsed.appPath, 'string')
+    assert.ok((parsed.iconDataUrl as string).startsWith('data:image/png;base64,'))
+  }
+
+  const missingOut = execFileSync(HELPER, ['--resolve', '__nonexistent_app_xyz__'], { encoding: 'utf8' }).trim()
+  const missing = JSON.parse(missingOut) as Record<string, unknown>
+  assert.equal(missing.found, false)
+})

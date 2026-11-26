@@ -1,10 +1,33 @@
-/** Sidebar navigation glyph for the external app projection entry. */
+/** Sidebar navigation glyph for one configured macOS external app launcher. */
 
 import type { ReactNode } from 'react'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 
-export function ExternalAppPanelIcon({ size }: PropsRuntime<'sidebar.panellist'>): ReactNode {
+export type ExternalAppPanelIconProps = PropsRuntime<'sidebar.panellist'> & {
+  readonly iconDataUrl?: string
+}
+
+export function ExternalAppPanelIcon({ size, iconDataUrl }: ExternalAppPanelIconProps): ReactNode {
+  if (iconDataUrl !== undefined) {
+    return (
+      <img
+        src={iconDataUrl}
+        width={size}
+        height={size}
+        alt=""
+        draggable={false}
+        style={{
+          display: 'block',
+          width: size,
+          height: size,
+          objectFit: 'contain',
+          borderRadius: 3,
+        }}
+      />
+    )
+  }
+
   return (
     <svg
       width={size}

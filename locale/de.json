@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Externe App öffnen",
-    "description": "Bettet externe macOS-App-Fenster mit geringem Overhead nativ im Hauptbereich von DeepSeek Harness ein (Standard: Finder)."
+    "description": "macOS-Apps per Spotlight-Namen in den Plugin-Details konfigurieren und über eigene Seitenleisten-Einträge direkt im Hauptbereich bedienen."
   }
 }

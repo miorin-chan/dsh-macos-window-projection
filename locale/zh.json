@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "打开外部应用",
-    "description": "在 DeepSeek Harness 主区域低开销嵌入并原生操作 macOS 外部应用窗口（当前默认连接访达 Finder）。"
+    "description": "在插件详情页输入聚焦搜索（Spotlight）应用名添加列表，为每个应用在左上角生成快捷入口并在 DSH 主区域原生操作其窗口。"
   }
 }

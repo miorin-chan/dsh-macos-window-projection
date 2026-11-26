@@ -1,8 +1,23 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-/** Capture the module registration the browser module loader would receive. */
-let registration: { id: string; factory: (require: (id: string) => unknown) => { inject: string[]; apply: (ctx: unknown) => void } }
+let registration: {
+  id: string
+  factory: (require: (id: string) => unknown) => {
+    inject: string[]
+    apply: (ctx: unknown, options?: unknown) => void
+    __test: {
+      APPS_STORAGE_KEY: string
+      createAppStore: (storage?: Storage) => {
+        getSnapshot(): readonly { id: string; bundleId: string; displayName: string }[]
+        add(app: unknown): { added: boolean; reason?: string }
+        remove(id: string): void
+        reset(): void
+      }
+    }
+  }
+}
+
 ;(globalThis as unknown as { window: unknown }).window = {
   __ModuleLoader__: {
     load(entry: typeof registration) {
@@ -15,20 +30,47 @@ await import('../client.js')
 assert.equal(registration!.id, '@miorin/dsh-window-projection')
 const plugin = registration!.factory((id) => {
   if (id === 'react/jsx-runtime') return { jsx: () => null, jsxs: () => null, Fragment: Symbol('Fragment') }
-  if (id === 'react') return {
-    useCallback: (fn: unknown) => fn,
-    useEffect: () => {},
-    useMemo: (fn: () => unknown) => fn(),
-    useRef: (v: unknown) => ({ current: v }),
-    useState: (v: unknown) => [v, () => {}],
+  if (id === 'react') {
+    return {
+      createElement: () => null,
+      useCallback: (fn: unknown) => fn,
+      useEffect: () => {},
+      useMemo: (fn: () => unknown) => fn(),
+      useRef: (v: unknown) => ({ current: v }),
+      useState: (v: unknown) => [v, () => {}],
+      useSyncExternalStore: (_sub: unknown, getSnap: () => unknown) => getSnap(),
+    }
+  }
+  if (id === '@deepseek-ai/dsh-client-ui-primitives') {
+    return {
+      Button: () => null,
+      Input: () => null,
+      IconPlusOutlineRegular: () => null,
+      IconRefreshOutlineRegular: () => null,
+      IconTrashOutlineRegular: () => null,
+    }
   }
   throw new Error(`Unexpected runtime require: ${id}`)
 })
+
+function makeMemoryStorage(): Storage {
+  const data = new Map<string, string>()
+  return {
+    get length() { return data.size },
+    clear() { data.clear() },
+    getItem(key: string) { return data.get(key) ?? null },
+    key(index: number) { return [...data.keys()][index] ?? null },
+    removeItem(key: string) { data.delete(key) },
+    setItem(key: string, value: string) { data.set(key, value) },
+  }
+}
 
 function fakeContext(localeCode: 'zh' | 'en' = 'zh') {
   const effects: { label?: string; dispose: () => void }[] = []
   const locales = new Map<string, Record<string, Record<string, string>>>()
   const slots = new Map<string, { options: Record<string, unknown>; component: unknown }[]>()
+  const selectedPanels: (string | null)[] = []
+  let activePanelId: string | null = null
 
   const ctx = {
     effect(install: () => () => void, label?: string) {
@@ -44,7 +86,15 @@ function fakeContext(localeCode: 'zh' | 'en' = 'zh') {
         }
       },
       bind(namespace: string) {
-        return (key: string) => locales.get(namespace)?.[localeCode]?.[key] ?? key
+        return (key: string, params?: Record<string, unknown>) => {
+          let text = locales.get(namespace)?.[localeCode]?.[key] ?? key
+          if (params) {
+            for (const [k, v] of Object.entries(params)) {
+              text = text.replaceAll(`{${k}}`, String(v))
+            }
+          }
+          return text
+        }
       },
     },
     slots: {
@@ -63,11 +113,24 @@ function fakeContext(localeCode: 'zh' | 'en' = 'zh') {
       },
     },
     layout: {
-      selectPanel() {},
+      panelInfo: {
+        getSnapshot: () => ({ activePanelId }),
+      },
+      selectPanel(id: string | null) {
+        activePanelId = id
+        selectedPanels.push(id)
+      },
     },
   }
 
-  return { ctx, effects, locales, slots }
+  return {
+    ctx,
+    effects,
+    locales,
+    slots,
+    selectedPanels,
+    setActivePanel(id: string | null) { activePanelId = id },
+  }
 }
 
 test('declares the services it injects', () => {
@@ -75,26 +138,80 @@ test('declares the services it injects', () => {
   assert.deepEqual([...plugin.inject].sort(), ['layout', 'locale', 'slots'])
 })
 
-test('registers sidebar entry directly below Plugins (order 5) and main panel, then cleans up on dispose', () => {
-  const { ctx, effects, locales, slots } = fakeContext('zh')
-  plugin.apply(ctx)
+test('registers detail settings, dynamic per-app sidebar launchers, handles removal & teardown', () => {
+  const storage = makeMemoryStorage()
+  const { ctx, effects, locales, slots, selectedPanels, setActivePanel } = fakeContext('zh')
+  const detachedCalls: unknown[] = []
+  const fakeApi = {
+    detach: async (arg: unknown) => {
+      detachedCalls.push(arg)
+      return {}
+    },
+    resolveApp: async () => ({ found: false, query: 'Finder' }),
+  }
 
+  plugin.apply(ctx, { storage, api: fakeApi })
+
+  // 8-locale dictionary registered
   assert.ok(locales.has('dsh-window-projection'))
   assert.equal(Object.keys(locales.get('dsh-window-projection')!).length, 8)
 
-  const panelListEntries = slots.get('sidebar.panellist') ?? []
-  assert.equal(panelListEntries.length, 1)
-  const sidebarEntry = panelListEntries[0]!.options
-  assert.equal(sidebarEntry.id, 'external-app')
-  assert.equal(sidebarEntry.order, 5)
-  assert.equal((sidebarEntry.label as () => string)(), '打开外部应用')
+  // Plugin Detail settings registered
+  const configEntries = slots.get('plugins.bundle.config') ?? []
+  assert.equal(configEntries.length, 1)
+  assert.equal(configEntries[0]!.options.key, '@miorin/dsh-window-projection')
 
-  const mainEntries = slots.get('main') ?? []
-  assert.equal(mainEntries.length, 1)
-  assert.equal(mainEntries[0]!.options.key, 'external-app')
+  // Initial Finder entry registered directly below Plugins (order 1)
+  const initialPanels = slots.get('sidebar.panellist') ?? []
+  assert.equal(initialPanels.length, 1)
+  assert.equal(initialPanels[0]!.options.id, 'external-app:com.apple.finder')
+  assert.equal(initialPanels[0]!.options.order, 1)
+  assert.equal((initialPanels[0]!.options.label as () => string)(), '打开 Finder')
 
+  // Adding a second app via storage + sync adds a second sidebar launcher & main panel dynamically
+  const seeded = JSON.parse(storage.getItem(plugin.__test.APPS_STORAGE_KEY) ?? '[]') as unknown[]
+  assert.equal(seeded.length, 0) // default is only persisted once mutated
+
+  const secondStore = plugin.__test.createAppStore(storage)
+  const addResult = secondStore.add({
+    id: 'com.apple.calculator',
+    query: '计算器',
+    displayName: '计算器',
+    bundleId: 'com.apple.calculator',
+    appPath: '/System/Applications/Calculator.app',
+  })
+  assert.equal(addResult.added, true)
+  // Duplicate bundleId must be rejected
+  const dupResult = secondStore.add({
+    id: 'com.apple.calculator',
+    query: 'Calculator',
+    displayName: 'Calculator',
+    bundleId: 'com.apple.calculator',
+    appPath: '/System/Applications/Calculator.app',
+  })
+  assert.equal(dupResult.added, false)
+  assert.equal(dupResult.reason, 'duplicate')
+
+  // Re-test live dynamic reconciliation through storage sync event / same store instance
+  const storeCtx = fakeContext('zh')
+  plugin.apply(storeCtx.ctx, { storage, api: fakeApi })
+  const twoPanels = storeCtx.slots.get('sidebar.panellist') ?? []
+  assert.equal(twoPanels.length, 2)
+  assert.equal(twoPanels[0]!.options.id, 'external-app:com.apple.finder')
+  assert.equal(twoPanels[0]!.options.order, 1)
+  assert.equal(twoPanels[1]!.options.id, 'external-app:com.apple.calculator')
+  assert.equal(twoPanels[1]!.options.order, 1.01)
+  assert.equal((twoPanels[1]!.options.label as () => string)(), '打开 计算器')
+
+  // Removing an active app navigates back to conversation and cleans up slots
+  setActivePanel('external-app:com.apple.finder')
   for (const effect of effects) effect.dispose()
+  assert.deepEqual(selectedPanels, [null])
   assert.equal(locales.has('dsh-window-projection'), false)
+  assert.equal((slots.get('plugins.bundle.config') ?? []).length, 0)
   assert.equal((slots.get('sidebar.panellist') ?? []).length, 0)
   assert.equal((slots.get('main') ?? []).length, 0)
+
+  for (const effect of storeCtx.effects) effect.dispose()
+  assert.equal(detachedCalls.length, 0)
 })

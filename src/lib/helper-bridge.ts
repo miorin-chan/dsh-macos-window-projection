@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 import {
   DEFAULT_SESSION_ID,
   DEFAULT_TARGET_BUNDLE_ID,
+  panelIdForBundleId,
   shouldTerminateOnCleanup,
   type BoundSessionInfo,
   type ConnectRequest,
@@ -21,6 +22,8 @@ import {
   type PreviewFrame,
   type ProjectionSnapshot,
   type ProjectionState,
+  type ResolveAppResponse,
+  type SessionActionRequest,
   type UpdateRectRequest,
 } from './protocol.js'
 
@@ -95,7 +98,7 @@ export class HelperBridge {
     return this.snapshot
   }
 
-  /** Subscribe to snapshot updates; immediately emits current snapshot if desired by caller. */
+  /** Subscribe to snapshot updates. */
   subscribe(listener: (snapshot: ProjectionSnapshot) => void): () => void {
     this.listeners.add(listener)
     return () => {
@@ -113,19 +116,48 @@ export class HelperBridge {
     return this.snapshot
   }
 
-  /** Attach or launch the requested external application (Finder by default). */
+  /** Resolve a Spotlight app name or bundle ID into a macOS `.app` entry. */
+  async resolveApp(query: string): Promise<ResolveAppResponse> {
+    this.assertSupported()
+    const result = await this.request('resolveApp', { query }, 6000)
+    if (!isRecord(result) || result.found !== true) {
+      return { found: false, query }
+    }
+    const displayName = typeof result.displayName === 'string' ? result.displayName : query
+    const bundleName = typeof result.bundleName === 'string' ? result.bundleName : displayName
+    const bundleId = typeof result.bundleId === 'string' ? result.bundleId : ''
+    const appPath = typeof result.appPath === 'string' ? result.appPath : ''
+    const iconDataUrl = typeof result.iconDataUrl === 'string' ? result.iconDataUrl : undefined
+    if (bundleId === '' || appPath === '') {
+      return { found: false, query }
+    }
+    return {
+      found: true,
+      query,
+      displayName,
+      bundleName,
+      bundleId,
+      appPath,
+      ...(iconDataUrl !== undefined ? { iconDataUrl } : {}),
+    }
+  }
+
+  /** Attach or launch the requested external application. */
   async connect(input: ConnectRequest): Promise<ProjectionSnapshot> {
     this.assertSupported()
+    const bundleId = input.bundleId || DEFAULT_TARGET_BUNDLE_ID
+    const sessionId = input.sessionId ?? panelIdForBundleId(bundleId)
     const result = await this.request('attach', {
-      sessionId: DEFAULT_SESSION_ID,
+      sessionId,
       dshPid: this.dshPid,
-      bundleId: input.bundleId || DEFAULT_TARGET_BUNDLE_ID,
+      bundleId,
+      appPath: input.appPath,
       rect: input.rect,
       zoomFactor: input.zoomFactor,
       viewportHeight: input.viewportHeight,
       initialPath: input.initialPath,
       autoFocus: input.autoFocus,
-    })
+    }, 10000)
     this.applyStatusPayload(result)
     return this.snapshot
   }
@@ -134,7 +166,7 @@ export class HelperBridge {
   async updateRect(input: UpdateRectRequest): Promise<{ ok: true }> {
     this.assertSupported()
     await this.request('updateRect', {
-      sessionId: DEFAULT_SESSION_ID,
+      sessionId: input.sessionId,
       rect: input.rect,
       zoomFactor: input.zoomFactor,
       viewportHeight: input.viewportHeight,
@@ -146,7 +178,7 @@ export class HelperBridge {
   async focus(input: FocusRequest): Promise<ProjectionSnapshot> {
     this.assertSupported()
     const result = await this.request('focus', {
-      sessionId: DEFAULT_SESSION_ID,
+      sessionId: input.sessionId,
       force: input.force,
     })
     this.applyStatusPayload(result)
@@ -154,17 +186,21 @@ export class HelperBridge {
   }
 
   /** Suspend tracking when the DSH panel unmounts, hides, or enters native fullscreen. */
-  async suspend(): Promise<ProjectionSnapshot> {
+  async suspend(input: SessionActionRequest = {}): Promise<ProjectionSnapshot> {
     if (this.platform !== 'darwin' || this.child === null) {
       return this.snapshot
     }
-    const result = await this.request('suspend', { sessionId: DEFAULT_SESSION_ID })
+    const result = await this.request('suspend', {
+      sessionId: input.sessionId,
+    })
     this.applyStatusPayload(result)
     return this.snapshot
   }
 
   /** Detach the bound window without ever terminating attached commercial apps. */
-  async detach(popOut = false): Promise<ProjectionSnapshot> {
+  async detach(input: boolean | SessionActionRequest = false): Promise<ProjectionSnapshot> {
+    const normalized: SessionActionRequest = typeof input === 'boolean' ? { popOut: input } : input
+    const popOut = normalized.popOut === true
     if (this.platform !== 'darwin' || this.child === null) {
       this.snapshot = { ...this.snapshot, state: 'idle', session: null, minSize: null, previewFrame: null }
       this.publish()
@@ -172,7 +208,7 @@ export class HelperBridge {
     }
     const currentOwnership = this.snapshot.session?.ownership ?? 'attached'
     const result = await this.request('detach', {
-      sessionId: DEFAULT_SESSION_ID,
+      sessionId: normalized.sessionId,
       popOut,
       terminateOwned: !popOut && shouldTerminateOnCleanup(currentOwnership),
     })
@@ -199,7 +235,7 @@ export class HelperBridge {
       const child = this.child
       try {
         await Promise.race([
-          this.detach(false),
+          this.detach({ popOut: false }),
           new Promise((resolve) => setTimeout(resolve, 400)),
         ])
       } catch {
@@ -396,6 +432,7 @@ export class HelperBridge {
     const dshPid = typeof raw.dshPid === 'number' ? raw.dshPid : this.snapshot.dshPid
     const dshWindowFound = typeof raw.dshWindowFound === 'boolean' ? raw.dshWindowFound : this.snapshot.dshWindowFound
     const session = isRecord(raw.session) ? parseSession(raw.session) : raw.session === null ? null : this.snapshot.session
+    const sessionChanged = session?.sessionId !== this.snapshot.session?.sessionId
 
     this.snapshot = {
       ...this.snapshot,
@@ -404,6 +441,7 @@ export class HelperBridge {
       dshPid,
       dshWindowFound,
       session,
+      ...(sessionChanged ? { minSize: null, previewFrame: null } : {}),
       ...(nextState === 'liveAttached' ? { previewFrame: null, lastError: null } : {}),
     }
     this.publish()

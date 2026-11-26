@@ -51,6 +51,303 @@ private func emitResponse(id: Any?, result: Any? = nil, error: [String: Any]? = 
   emitJSON(payload)
 }
 
+// MARK: - Spotlight / Application Resolution
+
+private struct AppCandidate {
+  let url: URL
+  let displayName: String
+  let bundleName: String
+  let bundleId: String
+  let aliases: Set<String>
+  let fromSpotlight: Bool
+}
+
+private func stripDotApp(_ value: String) -> String {
+  if value.lowercased().hasSuffix(".app") {
+    return String(value.dropLast(4))
+  }
+  return value
+}
+
+private func addLocalizedAliases(fromPlist dict: NSDictionary, into aliases: inout Set<String>) {
+  for key in ["CFBundleDisplayName", "CFBundleName"] {
+    if let val = dict[key] as? String {
+      let trimmed = stripDotApp(val).trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmed.isEmpty {
+        aliases.insert(trimmed)
+      }
+    }
+  }
+}
+
+private func collectAliases(for appUrl: URL, bundle: Bundle?, displayName: String) -> Set<String> {
+  var aliases = Set<String>()
+  let fileStem = stripDotApp(appUrl.deletingPathExtension().lastPathComponent)
+  if !fileStem.isEmpty { aliases.insert(fileStem) }
+  if !displayName.isEmpty { aliases.insert(displayName) }
+
+  if let info = bundle?.infoDictionary as NSDictionary? {
+    addLocalizedAliases(fromPlist: info, into: &aliases)
+  }
+  if let locInfo = bundle?.localizedInfoDictionary as NSDictionary? {
+    addLocalizedAliases(fromPlist: locInfo, into: &aliases)
+  }
+  if let bid = bundle?.bundleIdentifier, !bid.isEmpty {
+    aliases.insert(bid)
+  }
+
+  let resourcesUrl = appUrl.appendingPathComponent("Contents/Resources", isDirectory: true)
+  let loctableUrl = resourcesUrl.appendingPathComponent("InfoPlist.loctable", isDirectory: false)
+  if let loctable = NSDictionary(contentsOf: loctableUrl) {
+    for (_, localeValue) in loctable {
+      if let localeDict = localeValue as? NSDictionary {
+        addLocalizedAliases(fromPlist: localeDict, into: &aliases)
+      }
+    }
+  }
+
+  for lproj in ["zh_CN.lproj", "zh-Hans.lproj", "zh_TW.lproj", "zh_HK.lproj", "en.lproj", "Base.lproj", "ja.lproj"] {
+    let stringsUrl = resourcesUrl.appendingPathComponent(lproj).appendingPathComponent("InfoPlist.strings")
+    if let dict = NSDictionary(contentsOf: stringsUrl) {
+      addLocalizedAliases(fromPlist: dict, into: &aliases)
+    }
+  }
+
+  return aliases
+}
+
+private func scanApplicationsDirectory(_ root: URL, maxDepth: Int, into results: inout [URL]) {
+  let fm = FileManager.default
+  guard fm.fileExists(atPath: root.path) else { return }
+
+  func walk(_ dir: URL, depth: Int) {
+    guard depth <= maxDepth,
+          let entries = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+          )
+    else { return }
+
+    for entry in entries {
+      if entry.pathExtension.lowercased() == "app" {
+        results.append(entry)
+        continue
+      }
+      if depth < maxDepth {
+        let isDir = (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+        if isDir {
+          walk(entry, depth: depth + 1)
+        }
+      }
+    }
+  }
+
+  walk(root, depth: 0)
+}
+
+private func querySpotlightApplications(_ query: String) -> [URL] {
+  let escaped = query
+    .replacingOccurrences(of: "\\", with: "\\\\")
+    .replacingOccurrences(of: "\"", with: "\\\"")
+  let predicate = "kMDItemContentType == 'com.apple.application-bundle' && (kMDItemDisplayName == \"*\(escaped)*\"cdw || kMDItemFSName == \"*\(escaped)*\"cdw || kMDItemAlternateNames == \"*\(escaped)*\"cdw || kMDItemCFBundleIdentifier == \"\(escaped)\"c)"
+
+  let proc = Process()
+  proc.executableURL = URL(fileURLWithPath: "/usr/bin/mdfind")
+  proc.arguments = [predicate]
+  let pipe = Pipe()
+  proc.standardOutput = pipe
+  proc.standardError = Pipe()
+
+  do {
+    try proc.run()
+  } catch {
+    return []
+  }
+
+  let deadline = Date().addingTimeInterval(1.2)
+  while proc.isRunning && Date() < deadline {
+    Thread.sleep(forTimeInterval: 0.03)
+  }
+  if proc.isRunning {
+    proc.terminate()
+  }
+
+  let data = pipe.fileHandleForReading.readDataToEndOfFile()
+  guard let text = String(data: data, encoding: .utf8) else { return [] }
+  return text
+    .split(separator: "\n")
+    .map { URL(fileURLWithPath: String($0).trimmingCharacters(in: .whitespacesAndNewlines)) }
+    .filter { $0.pathExtension.lowercased() == "app" }
+}
+
+private func scoreCandidate(_ candidate: AppCandidate, queryLower: String, runningBundleIds: Set<String>) -> Int {
+  var best = candidate.fromSpotlight ? 55 : 0
+  let words = CharacterSet.alphanumerics.inverted
+
+  for alias in candidate.aliases {
+    let lower = alias.lowercased()
+    if lower == queryLower {
+      best = max(best, 100)
+      break
+    }
+    let tokens = lower.components(separatedBy: words).filter { !$0.isEmpty }
+    if tokens.contains(queryLower) {
+      best = max(best, 85)
+    } else if lower.hasPrefix(queryLower) {
+      best = max(best, 75)
+    } else if lower.contains(queryLower) {
+      best = max(best, 60)
+    }
+  }
+
+  if best < 55 { return 0 }
+
+  let path = candidate.url.path
+  if path.hasPrefix("/Applications/")
+    || path.hasPrefix("/System/Applications/")
+    || path.hasPrefix("/System/Library/CoreServices/")
+    || path.hasPrefix(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path + "/")
+  {
+    best += 5
+  }
+  if path.contains(".app/Contents/") {
+    best -= 20
+  }
+  if runningBundleIds.contains(candidate.bundleId) {
+    best += 2
+  }
+  return best
+}
+
+private func renderAppIconDataUrl(at appPath: String) -> String? {
+  let icon = NSWorkspace.shared.icon(forFile: appPath)
+  let targetSize = NSSize(width: 36, height: 36)
+  guard let rep = NSBitmapImageRep(
+    bitmapDataPlanes: nil,
+    pixelsWide: 36,
+    pixelsHigh: 36,
+    bitsPerSample: 8,
+    samplesPerPixel: 4,
+    hasAlpha: true,
+    isPlanar: false,
+    colorSpaceName: .deviceRGB,
+    bytesPerRow: 0,
+    bitsPerPixel: 0
+  ) else { return nil }
+
+  NSGraphicsContext.saveGraphicsState()
+  if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+    NSGraphicsContext.current = ctx
+    ctx.imageInterpolation = .high
+    icon.draw(in: NSRect(origin: .zero, size: targetSize), from: .zero, operation: .copy, fraction: 1.0)
+  }
+  NSGraphicsContext.restoreGraphicsState()
+
+  guard let pngData = rep.representation(using: .png, properties: [:]) else { return nil }
+  return "data:image/png;base64," + pngData.base64EncodedString()
+}
+
+private func resolveApplication(query rawQuery: String) -> [String: Any] {
+  let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+  guard !query.isEmpty else {
+    return ["found": false, "query": rawQuery]
+  }
+
+  let queryLower = query.lowercased()
+  var spotlightSet = Set<String>()
+  var urlByPath = [String: URL]()
+
+  func addUrl(_ url: URL, fromSpotlight: Bool = false) {
+    let standardized = url.standardizedFileURL
+    guard standardized.pathExtension.lowercased() == "app",
+          FileManager.default.fileExists(atPath: standardized.path)
+    else { return }
+    urlByPath[standardized.path] = standardized
+    if fromSpotlight {
+      spotlightSet.insert(standardized.path)
+    }
+  }
+
+  var runningBundleIds = Set<String>()
+  for app in NSWorkspace.shared.runningApplications {
+    if let bid = app.bundleIdentifier { runningBundleIds.insert(bid) }
+    if let url = app.bundleURL { addUrl(url) }
+  }
+
+  if query.contains("."),
+     let directUrl = NSWorkspace.shared.urlForApplication(withBundleIdentifier: query)
+  {
+    addUrl(directUrl)
+  }
+
+  let homeApps = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications", isDirectory: true)
+  let roots: [(URL, Int)] = [
+    (URL(fileURLWithPath: "/Applications", isDirectory: true), 2),
+    (URL(fileURLWithPath: "/System/Applications", isDirectory: true), 2),
+    (URL(fileURLWithPath: "/System/Library/CoreServices", isDirectory: true), 0),
+    (homeApps, 2),
+  ]
+  for (root, depth) in roots {
+    var scanned: [URL] = []
+    scanApplicationsDirectory(root, maxDepth: depth, into: &scanned)
+    for url in scanned { addUrl(url) }
+  }
+
+  for spotUrl in querySpotlightApplications(query) {
+    addUrl(spotUrl, fromSpotlight: true)
+  }
+
+  var best: (candidate: AppCandidate, score: Int)?
+  for (path, url) in urlByPath {
+    guard let bundle = Bundle(url: url),
+          let bundleId = bundle.bundleIdentifier,
+          !bundleId.isEmpty
+    else { continue }
+
+    let rawDisplay = stripDotApp(FileManager.default.displayName(atPath: path))
+    let fallbackName = stripDotApp(url.deletingPathExtension().lastPathComponent)
+    let displayName = rawDisplay.isEmpty ? fallbackName : rawDisplay
+    let infoBundleName = (bundle.infoDictionary?["CFBundleDisplayName"] as? String)
+      ?? (bundle.infoDictionary?["CFBundleName"] as? String)
+      ?? fallbackName
+    let aliases = collectAliases(for: url, bundle: bundle, displayName: displayName)
+
+    let candidate = AppCandidate(
+      url: url,
+      displayName: displayName,
+      bundleName: stripDotApp(infoBundleName),
+      bundleId: bundleId,
+      aliases: aliases,
+      fromSpotlight: spotlightSet.contains(path)
+    )
+
+    let score = scoreCandidate(candidate, queryLower: queryLower, runningBundleIds: runningBundleIds)
+    if score >= 55 {
+      if best == nil || score > best!.score || (score == best!.score && candidate.url.path.count < best!.candidate.url.path.count) {
+        best = (candidate, score)
+      }
+    }
+  }
+
+  guard let winner = best?.candidate else {
+    return ["found": false, "query": query]
+  }
+
+  var payload: [String: Any] = [
+    "found": true,
+    "query": query,
+    "displayName": winner.displayName,
+    "bundleName": winner.bundleName,
+    "bundleId": winner.bundleId,
+    "appPath": winner.url.path,
+  ]
+  if let iconUrl = renderAppIconDataUrl(at: winner.url.path) {
+    payload["iconDataUrl"] = iconUrl
+  }
+  return payload
+}
+
 // MARK: - AX Utilities
 
 private func copyAXAttribute(_ element: AXUIElement, _ attribute: CFString) -> CFTypeRef? {
@@ -156,13 +453,14 @@ private func cgWindowIdForAXWindow(_ window: AXUIElement, pid: pid_t) -> CGWindo
   return bestMatch?.wid
 }
 
-private func standardWindows(for pid: pid_t) -> [AXUIElement] {
+private func eligibleWindows(for pid: pid_t, strictStandardOnly: Bool) -> [AXUIElement] {
   let appEl = AXUIElementCreateApplication(pid)
   AXUIElementSetMessagingTimeout(appEl, kAxTimeoutSeconds)
   guard let rawList = copyAXAttribute(appEl, kAXWindowsAttribute as CFString) as? [AXUIElement] else {
     return []
   }
-  return rawList.filter { win in
+
+  let standard = rawList.filter { win in
     let role = axString(win, kAXRoleAttribute as CFString)
     let subrole = axString(win, kAXSubroleAttribute as CFString)
     guard role == kAXWindowRole, subrole == kAXStandardWindowSubrole else { return false }
@@ -170,6 +468,28 @@ private func standardWindows(for pid: pid_t) -> [AXUIElement] {
       return size.width >= 100 && size.height >= 100
     }
     return true
+  }
+  if !standard.isEmpty || strictStandardOnly {
+    return standard
+  }
+
+  // Fallback for non-standard commercial/cross-platform windows (e.g. Qt/Java/frameless).
+  let excludedSubroles: Set<String> = [
+    kAXSystemDialogSubrole as String,
+    kAXDialogSubrole as String,
+    "AXSheet",
+    kAXFloatingWindowSubrole as String,
+  ]
+  return rawList.filter { win in
+    let role = axString(win, kAXRoleAttribute as CFString)
+    guard role == kAXWindowRole else { return false }
+    if let subrole = axString(win, kAXSubroleAttribute as CFString), excludedSubroles.contains(subrole) {
+      return false
+    }
+    guard let size = axSize(win, kAXSizeAttribute as CFString), size.width >= 120, size.height >= 120 else {
+      return false
+    }
+    return isSettable(win, kAXPositionAttribute as CFString)
   }
 }
 
@@ -211,7 +531,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
   private var parentWatchdog: DispatchSourceProcess?
 
   private var state: ProjectionState = .idle
-  private var sessionId = "s1"
+  private var sessionId = "external-app:com.apple.finder"
 
   private var dshPid: pid_t?
   private var dshAppElement: AXUIElement?
@@ -219,6 +539,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
   private var dshObserver: AXObserver?
 
   private var targetBundleId = kDefaultTargetBundleId
+  private var targetAppPath: String?
   private var targetPid: pid_t?
   private var targetAppElement: AXUIElement?
   private var targetWindow: AXUIElement?
@@ -287,6 +608,10 @@ final class ProjectionCoordinator: @unchecked Sendable {
     case "status":
       emitResponse(id: reqId, result: currentStatusPayload())
 
+    case "resolveApp":
+      let query = params["query"] as? String ?? ""
+      emitResponse(id: reqId, result: resolveApplication(query: query))
+
     case "requestPermissions":
       let kind = params["kind"] as? String ?? "accessibility"
       requestPermission(kind: kind)
@@ -299,14 +624,13 @@ final class ProjectionCoordinator: @unchecked Sendable {
       handleUpdateRect(reqId: reqId, params: params)
 
     case "focus":
-      let force = params["force"] as? Bool ?? true
-      handleFocus(reqId: reqId, force: force)
+      handleFocus(reqId: reqId, params: params)
 
     case "suspend":
-      handleSuspend(reqId: reqId)
+      handleSuspend(reqId: reqId, params: params)
 
     case "detach":
-      handleDetach(reqId: reqId)
+      handleDetach(reqId: reqId, params: params)
 
     default:
       emitResponse(id: reqId, error: ["code": -32601, "message": "Unknown method: \(method)"])
@@ -326,9 +650,11 @@ final class ProjectionCoordinator: @unchecked Sendable {
     var dshFound = false
     if let dshWin = dshWindow, axFrame(dshWin) != nil {
       dshFound = true
-    } else if let pid = dshPid, !standardWindows(for: pid).isEmpty {
+    } else if let pid = dshPid, !eligibleWindows(for: pid, strictStandardOnly: true).isEmpty {
       dshFound = true
-    } else if let app = findDshApplication(hintPid: dshPid), !standardWindows(for: app.processIdentifier).isEmpty {
+    } else if let app = findDshApplication(hintPid: dshPid),
+              !eligibleWindows(for: app.processIdentifier, strictStandardOnly: true).isEmpty
+    {
       dshFound = true
     }
 
@@ -416,6 +742,18 @@ final class ProjectionCoordinator: @unchecked Sendable {
     return SlotRect(x: x, y: y, width: w, height: h)
   }
 
+  private func isStaleSessionParam(_ params: [String: Any]) -> Bool {
+    guard let reqSid = params["sessionId"] as? String, !reqSid.isEmpty else { return false }
+    return reqSid != sessionId
+  }
+
+  private func resolveTargetUrl(bundleId: String, appPath: String?) -> URL? {
+    if let appPath, !appPath.isEmpty, FileManager.default.fileExists(atPath: appPath) {
+      return URL(fileURLWithPath: appPath)
+    }
+    return NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId)
+  }
+
   private func handleAttach(reqId: Any?, params: [String: Any]) {
     guard AXIsProcessTrusted() else {
       transition(to: .permissionRequired)
@@ -426,13 +764,17 @@ final class ProjectionCoordinator: @unchecked Sendable {
     }
 
     stopPermissionPolling()
+    pendingSyncWork?.cancel()
+    pendingSnapBackWork?.cancel()
     cleanupTargetObserver()
     cleanupDshObserver()
+    lastWrittenFrame = nil
 
     if let sid = params["sessionId"] as? String, !sid.isEmpty {
       sessionId = sid
     }
     targetBundleId = (params["bundleId"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? kDefaultTargetBundleId
+    targetAppPath = (params["appPath"] as? String).flatMap { $0.isEmpty ? nil : $0 }
 
     if let rect = parseSlotRect(params["rect"] as? [String: Any]) {
       latestSlotRect = rect
@@ -456,7 +798,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
     AXUIElementSetMessagingTimeout(dshAx, kAxTimeoutSeconds)
     dshAppElement = dshAx
 
-    guard let dshWin = pickMainWindow(for: dshApp.processIdentifier, appElement: dshAx) else {
+    guard let dshWin = pickMainWindow(for: dshApp.processIdentifier, appElement: dshAx, strictStandardOnly: true) else {
       emitError("dsh-window-not-found", "Could not locate a standard DeepSeek Harness window.")
       emitResponse(id: reqId, result: currentStatusPayload())
       return
@@ -468,7 +810,9 @@ final class ProjectionCoordinator: @unchecked Sendable {
 
     let autoFocus = params["autoFocus"] as? Bool ?? true
     let initialPath = params["initialPath"] as? String
-    guard let targetApp = ensureTargetRunning(bundleId: targetBundleId) else {
+
+    let wasRunning = NSRunningApplication.runningApplications(withBundleIdentifier: targetBundleId).first(where: { !$0.isTerminated })
+    guard let targetApp = ensureTargetRunning(bundleId: targetBundleId, appPath: targetAppPath) else {
       emitError("target-launch-failed", "Could not launch \(targetBundleId).")
       emitResponse(id: reqId, result: currentStatusPayload())
       return
@@ -479,14 +823,28 @@ final class ProjectionCoordinator: @unchecked Sendable {
     AXUIElementSetMessagingTimeout(targetAx, kAxTimeoutSeconds)
     targetAppElement = targetAx
 
-    var targetWin = pickMainWindow(for: targetApp.processIdentifier, appElement: targetAx)
-    if targetWin == nil && targetBundleId == kDefaultTargetBundleId {
-      openDefaultFinderWindow(initialPath: initialPath)
-      targetWin = waitForStandardWindow(pid: targetApp.processIdentifier, appElement: targetAx, timeoutSeconds: 2.5)
+    let strictStandard = (targetBundleId == kDefaultTargetBundleId)
+    var targetWin = pickMainWindow(for: targetApp.processIdentifier, appElement: targetAx, strictStandardOnly: strictStandard)
+
+    if targetWin == nil {
+      if targetBundleId == kDefaultTargetBundleId {
+        openDefaultFinderWindow(initialPath: initialPath)
+        targetWin = waitForWindow(pid: targetApp.processIdentifier, appElement: targetAx, strictStandardOnly: true, timeoutSeconds: 2.5)
+      } else {
+        if wasRunning != nil {
+          reopenApplicationWindow(bundleId: targetBundleId, appPath: targetAppPath)
+        }
+        targetWin = waitForWindow(
+          pid: targetApp.processIdentifier,
+          appElement: targetAx,
+          strictStandardOnly: false,
+          timeoutSeconds: wasRunning == nil ? 4.5 : 3.0
+        )
+      }
     }
 
     guard let boundWindow = targetWin else {
-      emitError("target-window-not-found", "Target application has no standard window to embed.")
+      emitError("target-window-not-found", "Target application (\(targetBundleId)) has no open window to embed.")
       emitResponse(id: reqId, result: currentStatusPayload())
       return
     }
@@ -511,11 +869,11 @@ final class ProjectionCoordinator: @unchecked Sendable {
     emitResponse(id: reqId, result: currentStatusPayload())
   }
 
-  private func ensureTargetRunning(bundleId: String) -> NSRunningApplication? {
-    if let existing = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).first {
+  private func ensureTargetRunning(bundleId: String, appPath: String?) -> NSRunningApplication? {
+    if let existing = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).first(where: { !$0.isTerminated }) {
       return existing
     }
-    guard let appUrl = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) else {
+    guard let appUrl = resolveTargetUrl(bundleId: bundleId, appPath: appPath) else {
       return nil
     }
     let config = NSWorkspace.OpenConfiguration()
@@ -526,8 +884,19 @@ final class ProjectionCoordinator: @unchecked Sendable {
       launchedApp = app
       semaphore.signal()
     }
-    _ = semaphore.wait(timeout: .now() + .seconds(3))
-    return launchedApp ?? NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).first
+    _ = semaphore.wait(timeout: .now() + .seconds(4))
+    return launchedApp ?? NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).first(where: { !$0.isTerminated })
+  }
+
+  private func reopenApplicationWindow(bundleId: String, appPath: String?) {
+    guard let appUrl = resolveTargetUrl(bundleId: bundleId, appPath: appPath) else { return }
+    let config = NSWorkspace.OpenConfiguration()
+    config.activates = false
+    let semaphore = DispatchSemaphore(value: 0)
+    NSWorkspace.shared.openApplication(at: appUrl, configuration: config) { _, _ in
+      semaphore.signal()
+    }
+    _ = semaphore.wait(timeout: .now() + .seconds(2))
   }
 
   private func openDefaultFinderWindow(initialPath: String?) {
@@ -549,23 +918,32 @@ final class ProjectionCoordinator: @unchecked Sendable {
     _ = sem.wait(timeout: .now() + .seconds(2))
   }
 
-  private func waitForStandardWindow(pid: pid_t, appElement: AXUIElement, timeoutSeconds: Double) -> AXUIElement? {
+  private func waitForWindow(
+    pid: pid_t,
+    appElement: AXUIElement,
+    strictStandardOnly: Bool,
+    timeoutSeconds: Double
+  ) -> AXUIElement? {
     let deadline = Date().addingTimeInterval(timeoutSeconds)
     while Date() < deadline {
-      if let win = pickMainWindow(for: pid, appElement: appElement) {
+      if let win = pickMainWindow(for: pid, appElement: appElement, strictStandardOnly: strictStandardOnly) {
         return win
       }
-      Thread.sleep(forTimeInterval: 0.1)
+      Thread.sleep(forTimeInterval: 0.12)
     }
     return nil
   }
 
-  private func pickMainWindow(for pid: pid_t, appElement: AXUIElement) -> AXUIElement? {
+  private func pickMainWindow(for pid: pid_t, appElement: AXUIElement, strictStandardOnly: Bool) -> AXUIElement? {
     for attr in [kAXFocusedWindowAttribute as CFString, kAXMainWindowAttribute as CFString] {
       if let raw = copyAXAttribute(appElement, attr) {
         let win = unsafeBitCast(raw, to: AXUIElement.self)
-        if axString(win, kAXRoleAttribute as CFString) == kAXWindowRole,
-           axString(win, kAXSubroleAttribute as CFString) == kAXStandardWindowSubrole,
+        let role = axString(win, kAXRoleAttribute as CFString)
+        let subrole = axString(win, kAXSubroleAttribute as CFString)
+        let validRole = strictStandardOnly
+          ? (role == kAXWindowRole && subrole == kAXStandardWindowSubrole)
+          : (role == kAXWindowRole && subrole != kAXSystemDialogSubrole && subrole != "AXSheet")
+        if validRole,
            let size = axSize(win, kAXSizeAttribute as CFString),
            size.width >= 100, size.height >= 100
         {
@@ -573,7 +951,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
         }
       }
     }
-    let windows = standardWindows(for: pid)
+    let windows = eligibleWindows(for: pid, strictStandardOnly: strictStandardOnly)
     if let unminimized = windows.first(where: { axBool($0, kAXMinimizedAttribute as CFString) != true }) {
       return unminimized
     }
@@ -603,6 +981,10 @@ final class ProjectionCoordinator: @unchecked Sendable {
   // MARK: - Rect & Geometry Sync
 
   private func handleUpdateRect(reqId: Any?, params: [String: Any]) {
+    if isStaleSessionParam(params) {
+      emitResponse(id: reqId, result: ["ok": true, "ignored": true])
+      return
+    }
     guard let rect = parseSlotRect(params["rect"] as? [String: Any]) else {
       emitResponse(id: reqId, error: ["code": -32602, "message": "Invalid slot rect"])
       return
@@ -692,7 +1074,12 @@ final class ProjectionCoordinator: @unchecked Sendable {
 
   // MARK: - Focus / Suspend / Detach
 
-  private func handleFocus(reqId: Any?, force: Bool) {
+  private func handleFocus(reqId: Any?, params: [String: Any]) {
+    if isStaleSessionParam(params) {
+      emitResponse(id: reqId, result: currentStatusPayload())
+      return
+    }
+    let force = params["force"] as? Bool ?? true
     guard AXIsProcessTrusted() else {
       transition(to: .permissionRequired)
       emitResponse(id: reqId, result: currentStatusPayload())
@@ -722,7 +1109,11 @@ final class ProjectionCoordinator: @unchecked Sendable {
     transition(to: .liveAttached)
   }
 
-  private func handleSuspend(reqId: Any?) {
+  private func handleSuspend(reqId: Any?, params: [String: Any]) {
+    if isStaleSessionParam(params) {
+      emitResponse(id: reqId, result: currentStatusPayload())
+      return
+    }
     pendingSyncWork?.cancel()
     pendingSnapBackWork?.cancel()
     if state != .idle && state != .detached {
@@ -731,7 +1122,11 @@ final class ProjectionCoordinator: @unchecked Sendable {
     emitResponse(id: reqId, result: currentStatusPayload())
   }
 
-  private func handleDetach(reqId: Any?) {
+  private func handleDetach(reqId: Any?, params: [String: Any]) {
+    if isStaleSessionParam(params) {
+      emitResponse(id: reqId, result: currentStatusPayload())
+      return
+    }
     pendingSyncWork?.cancel()
     pendingSnapBackWork?.cancel()
     cleanupObservers()
@@ -832,9 +1227,9 @@ final class ProjectionCoordinator: @unchecked Sendable {
       cleanupTargetObserver()
       targetWindow = nil
       targetWindowId = nil
-      // Short grace period in case a splash/login window just transitioned to main window.
+      let strictStandard = (targetBundleId == kDefaultTargetBundleId)
       if let pid = targetPid, let appEl = targetAppElement,
-         let replacement = waitForStandardWindow(pid: pid, appElement: appEl, timeoutSeconds: 0.8)
+         let replacement = waitForWindow(pid: pid, appElement: appEl, strictStandardOnly: strictStandard, timeoutSeconds: 1.0)
       {
         bindTargetWindow(replacement, pid: pid)
         syncTargetFrame(force: true)
@@ -858,7 +1253,6 @@ final class ProjectionCoordinator: @unchecked Sendable {
       return
     }
 
-    // Moved / Resized: suppress echoes generated by our own AX writes.
     if DispatchTime.now() < suppressEchoUntil {
       return
     }
@@ -893,7 +1287,6 @@ final class ProjectionCoordinator: @unchecked Sendable {
         transition(to: .liveAttached)
       }
     } else {
-      // Third-party app became frontmost: stay passive and never steal focus.
       if state == .liveAttached {
         transition(to: .hostActive)
         schedulePreviewCapture(immediate: false)
@@ -984,14 +1377,14 @@ final class ProjectionCoordinator: @unchecked Sendable {
   }
 }
 
-// MARK: - Probe & Entrypoint
+// MARK: - Probe / Resolve CLI & Entrypoint
 
 private func runProbe() -> Never {
   let finderApp = NSRunningApplication.runningApplications(withBundleIdentifier: kDefaultTargetBundleId).first
   let trusted = AXIsProcessTrusted()
   let standardCount: Int
   if trusted, let pid = finderApp?.processIdentifier {
-    standardCount = standardWindows(for: pid).count
+    standardCount = eligibleWindows(for: pid, strictStandardOnly: true).count
   } else {
     standardCount = 0
   }
@@ -1010,6 +1403,12 @@ private func runProbe() -> Never {
 
 if CommandLine.arguments.contains("--probe") {
   runProbe()
+}
+
+if let idx = CommandLine.arguments.firstIndex(of: "--resolve"), idx + 1 < CommandLine.arguments.count {
+  let query = CommandLine.arguments[idx + 1]
+  emitJSON(resolveApplication(query: query))
+  exit(0)
 }
 
 let app = NSApplication.shared

@@ -2,7 +2,7 @@
  * Main-column panel hosting the projected external macOS application window.
  *
  * Measures the viewport placeholder inside DSH's main screen area, streams
- * lifecycle state over `/api/window-projection.*`, and coordinates Finder
+ * lifecycle state over `/api/window-projection.*`, and coordinates target
  * alignment, Accessibility permission recovery, fullscreen pause, and
  * ScreenCaptureKit preview rendering when DSH is in the foreground.
  */
@@ -11,7 +11,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
-import { DEFAULT_TARGET_BUNDLE_ID, type ProjectionSnapshot, type SlotRect } from '../lib/protocol.js'
+import {
+  panelIdForBundleId,
+  type ConfiguredApp,
+  type ProjectionSnapshot,
+  type SlotRect,
+} from '../lib/protocol.js'
 import { createWindowProjectionApi, ProjectionApiError } from './api.js'
 import type { ExternalAppLocaleKey } from './locales.js'
 
@@ -223,7 +228,9 @@ const STYLES = `
 }
 `
 
-export type ExternalAppPageProps = PropsRuntime<'main'> & PropsLocale<'dsh-window-projection'>
+export type ExternalAppPageProps = PropsRuntime<'main'> & PropsLocale<'dsh-window-projection'> & {
+  readonly app: ConfiguredApp
+}
 
 function measureRect(el: HTMLElement | null): SlotRect | null {
   if (!el) return null
@@ -278,8 +285,11 @@ function statusKeyForState(state: ProjectionSnapshot['state'] | undefined): Exte
   }
 }
 
-export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
+export function ExternalAppPage({ t, app }: ExternalAppPageProps): ReactNode {
   const api = useMemo(() => createWindowProjectionApi(), [])
+  const sessionId = panelIdForBundleId(app.bundleId)
+  const appName = app.displayName
+
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const lastRectRef = useRef<SlotRect | null>(null)
   const connectedOnceRef = useRef(false)
@@ -292,7 +302,19 @@ export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
   const [busy, setBusy] = useState(false)
   const [localError, setLocalError] = useState<string | null>(null)
 
-  const connectFinder = useCallback(async (autoFocus = true, options: { manual?: boolean } = {}) => {
+  const applyOwnSnapshot = useCallback((next: ProjectionSnapshot) => {
+    if (!next.supported) {
+      setDesktopAllowed(false)
+      setSnapshot(next)
+      return
+    }
+    if (next.session !== null && next.session.sessionId !== sessionId) {
+      return
+    }
+    setSnapshot(next)
+  }, [sessionId])
+
+  const connectTarget = useCallback(async (autoFocus = true, options: { manual?: boolean } = {}) => {
     const manual = options.manual === true
     if (manual) detachedByUserRef.current = false
     if (connectingRef.current || (!manual && detachedByUserRef.current)) return
@@ -307,15 +329,16 @@ export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
       const zoomFactor = typeof window !== 'undefined' ? (window.visualViewport?.scale ?? 1) : 1
       const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : undefined
       const next = await api.connect({
-        bundleId: DEFAULT_TARGET_BUNDLE_ID,
+        sessionId,
+        bundleId: app.bundleId,
+        appPath: app.appPath,
         rect,
         zoomFactor,
         viewportHeight,
         autoFocus,
       })
       connectedOnceRef.current = true
-      setSnapshot(next)
-      if (!next.supported) setDesktopAllowed(false)
+      applyOwnSnapshot(next)
     } catch (error) {
       if (error instanceof ProjectionApiError && error.status === 403) {
         setDesktopAllowed(false)
@@ -326,7 +349,7 @@ export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
       connectingRef.current = false
       setBusy(false)
     }
-  }, [api])
+  }, [api, app.appPath, app.bundleId, applyOwnSnapshot, sessionId])
 
   const syncRect = useCallback(async () => {
     if (!connectedOnceRef.current || readFullscreenAttr()) return
@@ -336,59 +359,60 @@ export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
     const zoomFactor = typeof window !== 'undefined' ? (window.visualViewport?.scale ?? 1) : 1
     const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 0
     try {
-      await api.updateRect(rect, zoomFactor, viewportHeight)
+      await api.updateRect(rect, zoomFactor, viewportHeight, sessionId)
     } catch {
       // Errors surface via SSE snapshot updates.
     }
-  }, [api])
+  }, [api, sessionId])
 
   const handleFocus = useCallback(async () => {
     if (!desktopAllowed || fullscreen) return
     await syncRect()
     try {
-      const next = await api.focus({ force: true })
-      setSnapshot(next)
+      const next = await api.focus({ sessionId, force: true })
+      applyOwnSnapshot(next)
     } catch (error) {
       setLocalError(error instanceof Error ? error.message : String(error))
     }
-  }, [api, desktopAllowed, fullscreen, syncRect])
+  }, [api, applyOwnSnapshot, desktopAllowed, fullscreen, sessionId, syncRect])
 
   const handlePopOut = useCallback(async () => {
     detachedByUserRef.current = true
     try {
-      const next = await api.detach(true)
+      const next = await api.detach({ popOut: true, sessionId })
       connectedOnceRef.current = false
-      setSnapshot(next)
+      applyOwnSnapshot(next)
     } catch (error) {
       setLocalError(error instanceof Error ? error.message : String(error))
     }
-  }, [api])
+  }, [api, applyOwnSnapshot, sessionId])
 
   const handleGrant = useCallback(async (kind: 'accessibility' | 'screenRecording') => {
     try {
       const next = await api.requestPermissions(kind)
-      setSnapshot(next)
+      applyOwnSnapshot(next)
     } catch (error) {
       setLocalError(error instanceof Error ? error.message : String(error))
     }
-  }, [api])
+  }, [api, applyOwnSnapshot])
 
   useEffect(() => {
     if (!desktopAllowed) return
     const stopStream = api.subscribe((next) => {
-      setSnapshot(next)
-      if (!next.supported) setDesktopAllowed(false)
+      applyOwnSnapshot(next)
     })
 
     const controller = new AbortController()
     void api.status(controller.signal).then((initial) => {
-      setSnapshot(initial)
       if (!initial.supported) {
         setDesktopAllowed(false)
+        setSnapshot(initial)
         return
       }
       if (!readFullscreenAttr() && !connectedOnceRef.current) {
-        void connectFinder(true)
+        void connectTarget(true)
+      } else {
+        applyOwnSnapshot(initial)
       }
     }).catch((error) => {
       if (error instanceof ProjectionApiError && error.status === 403) {
@@ -397,7 +421,7 @@ export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
     })
 
     const onPageHide = () => {
-      void api.suspend({ keepalive: true })
+      void api.suspend({ keepalive: true, sessionId })
     }
     window.addEventListener('pagehide', onPageHide)
     window.addEventListener('beforeunload', onPageHide)
@@ -409,9 +433,9 @@ export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
       window.removeEventListener('beforeunload', onPageHide)
       connectedOnceRef.current = false
       detachedByUserRef.current = false
-      void api.suspend({ keepalive: true })
+      void api.suspend({ keepalive: true, sessionId })
     }
-  }, [api, connectFinder, desktopAllowed])
+  }, [api, applyOwnSnapshot, connectTarget, desktopAllowed, sessionId])
 
   useEffect(() => {
     if (!desktopAllowed) return
@@ -419,14 +443,14 @@ export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
       const nextFs = readFullscreenAttr()
       setFullscreen(nextFs)
       if (nextFs) {
-        void api.suspend()
+        void api.suspend({ sessionId })
       } else {
-        void connectFinder(false)
+        void connectTarget(false)
       }
     })
     observer.observe(document.documentElement, { attributeFilter: ['data-fullscreen'] })
     return () => observer.disconnect()
-  }, [api, connectFinder, desktopAllowed])
+  }, [api, connectTarget, desktopAllowed, sessionId])
 
   useEffect(() => {
     if (!desktopAllowed) return
@@ -434,7 +458,7 @@ export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
     if (!el) return
     const onResize = () => {
       if (!connectedOnceRef.current && !detachedByUserRef.current && !fullscreen && snapshot?.state !== 'permissionRequired') {
-        void connectFinder(true)
+        void connectTarget(true)
       } else {
         void syncRect()
       }
@@ -446,15 +470,15 @@ export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
       ro?.disconnect()
       window.removeEventListener('resize', onResize)
     }
-  }, [connectFinder, desktopAllowed, fullscreen, snapshot?.state, syncRect])
+  }, [connectTarget, desktopAllowed, fullscreen, snapshot?.state, syncRect])
 
   useEffect(() => {
     if (!desktopAllowed || snapshot?.state !== 'permissionRequired') return
     const poll = () => {
       void api.status().then((next) => {
-        setSnapshot(next)
+        applyOwnSnapshot(next)
         if (next.permissions.accessibility) {
-          void connectFinder(true)
+          void connectTarget(true)
         }
       }).catch(() => {})
     }
@@ -464,7 +488,7 @@ export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
       window.clearInterval(timer)
       window.removeEventListener('focus', poll)
     }
-  }, [api, connectFinder, desktopAllowed, snapshot?.state])
+  }, [api, applyOwnSnapshot, connectTarget, desktopAllowed, snapshot?.state])
 
   const state = snapshot?.state
   const canInteractViewport = desktopAllowed && !fullscreen && state === 'hostActive'
@@ -477,7 +501,7 @@ export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
       <div className="dsh-wp-toolbar">
         <div className="dsh-wp-identity">
           <span className="dsh-wp-dot" data-tone={toneForState(state)} aria-hidden="true" />
-          <span className="dsh-wp-title">{t('finderTitle')}</span>
+          <span className="dsh-wp-title">{appName}</span>
           <span className="dsh-wp-badge">{t(statusKeyForState(state))}</span>
           {showMinSize && snapshot?.minSize && (
             <span className="dsh-wp-badge">
@@ -492,9 +516,9 @@ export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
                 type="button"
                 className="dsh-wp-btn dsh-wp-btn-primary"
                 disabled={busy}
-                onClick={() => { void connectFinder(true, { manual: true }) }}
+                onClick={() => { void connectTarget(true, { manual: true }) }}
               >
-                {t('actionReconnect')}
+                {t('actionReconnectApp', { name: appName })}
               </button>
             ) : (
               <>
@@ -504,7 +528,7 @@ export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
                   disabled={busy}
                   onClick={() => { void handleFocus() }}
                 >
-                  {t('actionFocus')}
+                  {t('actionFocusApp', { name: appName })}
                 </button>
                 <button
                   type="button"
@@ -550,7 +574,7 @@ export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
         ) : fullscreen ? (
           <div className="dsh-wp-card">
             <p className="dsh-wp-card-title">{t('hintFullscreenTitle')}</p>
-            <p className="dsh-wp-card-desc">{t('hintFullscreenDesc')}</p>
+            <p className="dsh-wp-card-desc">{t('hintFullscreenDescApp', { name: appName })}</p>
             <div className="dsh-wp-card-actions">
               <button type="button" className="dsh-wp-btn" onClick={() => { void handlePopOut() }}>
                 {t('actionPopOut')}
@@ -560,7 +584,7 @@ export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
         ) : state === 'permissionRequired' ? (
           <div className="dsh-wp-card">
             <p className="dsh-wp-card-title">{t('hintPermissionTitle')}</p>
-            <p className="dsh-wp-card-desc">{t('hintPermissionDesc')}</p>
+            <p className="dsh-wp-card-desc">{t('hintPermissionDescApp', { name: appName })}</p>
             <div className="dsh-wp-card-actions">
               <button
                 type="button"
@@ -573,16 +597,16 @@ export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
           </div>
         ) : state === 'detached' || state === 'error' ? (
           <div className="dsh-wp-card">
-            <p className="dsh-wp-card-title">{t('hintDetachedTitle')}</p>
-            <p className="dsh-wp-card-desc">{localError ?? snapshot?.lastError?.message ?? t('hintDetachedDesc')}</p>
+            <p className="dsh-wp-card-title">{t('hintDetachedTitleApp', { name: appName })}</p>
+            <p className="dsh-wp-card-desc">{localError ?? snapshot?.lastError?.message ?? t('hintDetachedDescApp', { name: appName })}</p>
             <div className="dsh-wp-card-actions">
               <button
                 type="button"
                 className="dsh-wp-btn dsh-wp-btn-primary"
                 disabled={busy}
-                onClick={() => { void connectFinder(true, { manual: true }) }}
+                onClick={() => { void connectTarget(true, { manual: true }) }}
               >
-                {t('actionReconnect')}
+                {t('actionReconnectApp', { name: appName })}
               </button>
             </div>
           </div>
@@ -591,21 +615,21 @@ export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
             <img
               className="dsh-wp-preview"
               src={snapshot.previewFrame.dataUrl}
-              alt={t('finderTitle')}
+              alt={appName}
             />
-            <span className="dsh-wp-pill">{t('hintHostActive')}</span>
+            <span className="dsh-wp-pill">{t('hintHostActiveApp', { name: appName })}</span>
           </>
         ) : state === 'hostActive' ? (
           <div className="dsh-wp-card">
-            <p className="dsh-wp-card-title">{t('finderTitle')}</p>
-            <p className="dsh-wp-card-desc">{t('hintHostActive')}</p>
+            <p className="dsh-wp-card-title">{appName}</p>
+            <p className="dsh-wp-card-desc">{t('hintHostActiveApp', { name: appName })}</p>
             <div className="dsh-wp-card-actions">
               <button
                 type="button"
                 className="dsh-wp-btn dsh-wp-btn-primary"
                 onClick={() => { void handleFocus() }}
               >
-                {t('actionFocus')}
+                {t('actionFocusApp', { name: appName })}
               </button>
               {!snapshot?.permissions.screenRecording && (
                 <button
@@ -620,8 +644,8 @@ export function ExternalAppPage({ t }: ExternalAppPageProps): ReactNode {
           </div>
         ) : (
           <div className="dsh-wp-card">
-            <p className="dsh-wp-card-title">{t('finderTitle')}</p>
-            <p className="dsh-wp-card-desc">{t('hintLive')}</p>
+            <p className="dsh-wp-card-title">{appName}</p>
+            <p className="dsh-wp-card-desc">{t('hintLiveApp', { name: appName })}</p>
             {localError && <span className="dsh-wp-subtle-note">{localError}</span>}
           </div>
         )}
