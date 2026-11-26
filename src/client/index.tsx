@@ -26,6 +26,11 @@ import {
   createPreferencesStore,
   PREFERENCES_STORAGE_KEY,
 } from './preferences.js'
+import {
+  createProjectionRuntimeStore,
+  statusToneForPanel,
+} from './runtime-store.js'
+import { SidebarPanelActions } from './SidebarPanelActions.js'
 
 export const NS = 'dsh-window-projection'
 export const BUNDLE_ID = '@miorin/dsh-window-projection'
@@ -80,9 +85,13 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
   const storage = readableStorage(options.storage)
   const store = createAppStore(storage)
   const preferences = createPreferencesStore(storage)
+  const runtimeStore = createProjectionRuntimeStore()
   const api = options.api ?? createWindowProjectionApi()
 
   ctx.effect(() => ctx.locale.register(NS, LABELS), `${NS}: locale`)
+  ctx.effect(() => () => {
+    runtimeStore.dispose()
+  }, `${NS}: runtime store`)
   const t = ctx.locale.bind(NS)
 
   ctx.effect(
@@ -93,6 +102,17 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
     }, (props: PropsRuntime<typeof CONFIG_SLOT> & PropsLocale<typeof NS>) =>
       createElement(AppListSettings, { ...props, store, preferences, api }))),
     `${NS}: settings`,
+  )
+
+  ctx.effect(
+    () => ctx.slots.inject('sidebar.panellist.actions', () => ctx.slots.register({
+      name: 'sidebar.panellist.actions',
+      id: 'dsh-window-projection:actions',
+      order: 100,
+      locale: NS,
+    }, (props: PropsRuntime<'sidebar.panellist.actions'> & PropsLocale<typeof NS>) =>
+      createElement(SidebarPanelActions, { ...props, runtimeStore }))),
+    `${NS}: sidebar actions`,
   )
 
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -125,7 +145,7 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
         key: panelId,
         locale: NS,
       }, (props: PropsRuntime<'main'> & PropsLocale<typeof NS>) =>
-        createElement(ExternalAppPage, { ...props, app, preferences, api })))
+        createElement(ExternalAppPage, { ...props, app, preferences, runtimeStore, api })))
 
       const disposeSidebar = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
         name: 'sidebar.panellist',
@@ -134,7 +154,12 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
         label: () => t('openApp', { name: app.displayName }),
         locale: NS,
       }, (props: PropsRuntime<'sidebar.panellist'>) =>
-        createElement(ExternalAppPanelIcon, { ...props, iconDataUrl: app.iconDataUrl })))
+        createElement(ExternalAppPanelIcon, {
+          ...props,
+          sessionId: panelId,
+          iconDataUrl: app.iconDataUrl,
+          runtimeStore,
+        })))
 
       return {
         app,
@@ -225,4 +250,6 @@ export const __test = {
   createAppStore,
   PREFERENCES_STORAGE_KEY,
   createPreferencesStore,
+  createProjectionRuntimeStore,
+  statusToneForPanel,
 }

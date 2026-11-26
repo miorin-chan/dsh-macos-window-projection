@@ -16,7 +16,13 @@ export interface WindowProjectionApi {
   status(signal?: AbortSignal): Promise<ProjectionSnapshot>
   resolveApp(query: string, signal?: AbortSignal): Promise<ResolveAppResponse>
   connect(input: Partial<ConnectRequest>, signal?: AbortSignal): Promise<ProjectionSnapshot>
-  updateRect(rect: SlotRect, zoomFactor: number, viewportHeight: number, sessionId?: string): Promise<{ ok: true }>
+  updateRect(
+    rect: SlotRect,
+    zoomFactor: number,
+    viewportHeight: number,
+    sessionId?: string,
+    force?: boolean,
+  ): Promise<{ ok: true }>
   focus(input?: Partial<FocusRequest>): Promise<ProjectionSnapshot>
   suspend(options?: { keepalive?: boolean; sessionId?: string }): Promise<ProjectionSnapshot>
   detach(options?: boolean | { popOut?: boolean; sessionId?: string }): Promise<ProjectionSnapshot>
@@ -91,8 +97,14 @@ export function createWindowProjectionApi(base = ''): WindowProjectionApi {
     connect(input, signal) {
       return post('/api/window-projection.connect', input, { signal })
     },
-    updateRect(rect, zoomFactor, viewportHeight, sessionId) {
-      return post('/api/window-projection.rect', { sessionId, rect, zoomFactor, viewportHeight })
+    updateRect(rect, zoomFactor, viewportHeight, sessionId, force) {
+      return post('/api/window-projection.rect', {
+        sessionId,
+        rect,
+        zoomFactor,
+        viewportHeight,
+        ...(force === true ? { force: true } : {}),
+      })
     },
     focus(input) {
       return post('/api/window-projection.focus', { sessionId: input?.sessionId, force: input?.force ?? true })

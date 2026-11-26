@@ -146,6 +146,8 @@ test('request validators accept valid payloads and reject invalid inputs', () =>
   assert.equal(parseConnectRequest({ sessionId: '   ' }), undefined)
   assert.equal(parseConnectRequest({ zoomFactor: 10 }), undefined)
   assert.equal(parseUpdateRectRequest({ sessionId: 's1', rect: { x: 0, y: 0, width: 500, height: 400 } })?.sessionId, 's1')
+  assert.equal(parseUpdateRectRequest({ sessionId: 's1', rect: { x: 0, y: 0, width: 500, height: 400 }, force: true })?.force, true)
+  assert.equal(parseUpdateRectRequest({ sessionId: 's1', rect: { x: 0, y: 0, width: 500, height: 400 }, force: 'yes' }), undefined)
   assert.equal(parseUpdateRectRequest({ rect: { x: 0, y: 0, width: 1, height: 400 } }), undefined)
   assert.deepEqual(parseFocusRequest({ sessionId: 's2', force: false }), { sessionId: 's2', force: false })
   assert.equal(parseFocusRequest({ force: 'yes' }), undefined)

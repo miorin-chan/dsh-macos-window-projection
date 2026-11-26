@@ -27,12 +27,15 @@ Disable it in **Plugins** to unload and detach cleanly.
 - Open the **dsh-window-projection** detail page under **Plugins** to check or request macOS **Accessibility**
   and optional **Screen Recording** permissions, toggle bidirectional hover-to-focus,
   and add macOS apps by Spotlight name (for example `Finder`, `访达`, `Calculator`, `计算器`, `Cursor`, `WeChat`).
-- Each configured app appears as **Open <App>** directly below **Plugins** in the top-left sidebar with its macOS icon.
-- Click any launcher to open or attach that app's window 1:1 in DSH's main screen area.
+- Each configured app appears as **Open <App>** directly below **Plugins** in the top-left sidebar
+  with its macOS icon and a live projection status dot when selected.
+- Click any launcher to open or attach
+  that app's window full-bleed inside DSH's main screen area (automatically yielding top clearance only
+  while the left sidebar is collapsed).
 - With hover-to-focus enabled (on by default), moving the pointer onto exposed DSH UI pre-activates DSH
   so your first click acts immediately, and resting back inside the main viewport returns focus to the external app.
-- When DSH becomes active manually or hover-to-focus is disabled, click the viewport or **Focus <App>**
-  to bring the app back into interactive control; use **Pop out** to release the window without terminating the app.
+- Use **More (`...`)** beneath the sidebar launcher list to **Realign <App>** or **Pop out <App>** back
+  to its own desktop window without terminating the app.
 
 ## Limitations
 

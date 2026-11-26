@@ -125,6 +125,7 @@ export interface UpdateRectRequest {
   readonly rect: SlotRect
   readonly zoomFactor: number
   readonly viewportHeight?: number
+  readonly force?: boolean
 }
 
 /** Focus request parsed from HTTP POST body. */
@@ -322,7 +323,15 @@ export function parseUpdateRectRequest(raw: unknown): UpdateRectRequest | undefi
     viewportHeight = parsedHeight
   }
 
-  return { sessionId, rect, zoomFactor, viewportHeight }
+  if (raw.force !== undefined && typeof raw.force !== 'boolean') return undefined
+
+  return {
+    sessionId,
+    rect,
+    zoomFactor,
+    viewportHeight,
+    ...(raw.force !== undefined ? { force: raw.force } : {}),
+  }
 }
 
 /** Validate a `/api/window-projection.focus` payload. */

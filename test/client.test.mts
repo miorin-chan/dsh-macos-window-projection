@@ -21,6 +21,15 @@ let registration: {
         setAutoFocusOnHover(enabled: boolean): void
         sync(): void
       }
+      createProjectionRuntimeStore: () => {
+        getSnapshot(): unknown
+        getActiveActions(): { sessionId: string; appName: string; realign: () => Promise<void>; popOut: () => Promise<void> } | null
+        subscribe(listener: () => void): () => void
+        publish(next: unknown): void
+        registerActiveActions(actions: { sessionId: string; appName: string; realign: () => Promise<void>; popOut: () => Promise<void> }): () => void
+        dispose(): void
+      }
+      statusToneForPanel: (snapshot: unknown, sessionId: string, active: boolean) => string | null
     }
   }
 }
@@ -52,11 +61,13 @@ const plugin = registration!.factory((id) => {
     return {
       Button: () => null,
       Input: () => null,
+      MenuItemButton: () => null,
       Switch: () => null,
       Tag: () => null,
       IconCheckOutlineRegular: () => null,
       IconPlusOutlineRegular: () => null,
       IconRefreshOutlineRegular: () => null,
+      IconRightUpOutlineRegular: () => null,
       IconSettingsOutlineRegular: () => null,
       IconTrashOutlineRegular: () => null,
     }
@@ -182,10 +193,14 @@ test('registers detail settings, dynamic per-app sidebar launchers, handles remo
   assert.ok(locales.has('dsh-window-projection'))
   assert.equal(Object.keys(locales.get('dsh-window-projection')!).length, 8)
 
-  // Plugin Detail settings registered
+  // Plugin Detail settings and sidebar More menu actions registered
   const configEntries = slots.get('plugins.bundle.config') ?? []
   assert.equal(configEntries.length, 1)
   assert.equal(configEntries[0]!.options.key, '@miorin/dsh-window-projection')
+
+  const actionEntries = slots.get('sidebar.panellist.actions') ?? []
+  assert.equal(actionEntries.length, 1)
+  assert.equal(actionEntries[0]!.options.id, 'dsh-window-projection:actions')
 
   // Initial Finder entry registered directly below Plugins (order 1)
   const initialPanels = slots.get('sidebar.panellist') ?? []
@@ -235,6 +250,7 @@ test('registers detail settings, dynamic per-app sidebar launchers, handles remo
   assert.deepEqual(selectedPanels, [null])
   assert.equal(locales.has('dsh-window-projection'), false)
   assert.equal((slots.get('plugins.bundle.config') ?? []).length, 0)
+  assert.equal((slots.get('sidebar.panellist.actions') ?? []).length, 0)
   assert.equal((slots.get('sidebar.panellist') ?? []).length, 0)
   assert.equal((slots.get('main') ?? []).length, 0)
 
@@ -273,4 +289,69 @@ test('preferences store defaults hover focus on, persists toggles, and falls bac
   assert.equal(second.getSnapshot().autoFocusOnHover, true)
 
   unsub()
+})
+
+test('runtime store manages active actions safely and maps sidebar status tones', () => {
+  const runtime = plugin.__test.createProjectionRuntimeStore()
+  const baseSnap = {
+    supported: true,
+    platform: 'darwin',
+    state: 'liveAttached',
+    permissions: { accessibility: true, screenRecording: false },
+    dshPid: 1000,
+    dshWindowFound: true,
+    session: {
+      sessionId: 'external-app:com.apple.finder',
+      bundleId: 'com.apple.finder',
+      pid: 770,
+      cgWindowId: 42,
+      ownership: 'attached',
+      capability: { movable: true, resizable: true },
+    },
+    minSize: null,
+    previewFrame: null,
+    lastError: null,
+  }
+
+  assert.equal(plugin.__test.statusToneForPanel(baseSnap, 'external-app:com.apple.finder', false), null)
+  assert.equal(plugin.__test.statusToneForPanel(baseSnap, 'external-app:com.apple.finder', true), 'live')
+  assert.equal(plugin.__test.statusToneForPanel(baseSnap, 'external-app:com.apple.calculator', true), null)
+  assert.equal(plugin.__test.statusToneForPanel({ ...baseSnap, state: 'hostActive' }, 'external-app:com.apple.finder', true), 'active')
+  assert.equal(plugin.__test.statusToneForPanel({ ...baseSnap, state: 'attaching' }, 'external-app:com.apple.finder', true), 'attaching')
+  assert.equal(plugin.__test.statusToneForPanel({ ...baseSnap, state: 'permissionRequired' }, 'external-app:com.apple.finder', true), 'warn')
+  assert.equal(plugin.__test.statusToneForPanel({ ...baseSnap, state: 'suspended' }, 'external-app:com.apple.finder', true), 'warn')
+  assert.equal(plugin.__test.statusToneForPanel({ ...baseSnap, state: 'error' }, 'external-app:com.apple.finder', true), 'error')
+  assert.equal(plugin.__test.statusToneForPanel({ ...baseSnap, state: 'detached', session: null }, 'external-app:com.apple.finder', true), null)
+
+  let notifications = 0
+  runtime.subscribe(() => {
+    notifications += 1
+  })
+  runtime.publish(baseSnap)
+  assert.equal(runtime.getSnapshot(), baseSnap)
+  assert.equal(notifications, 1)
+
+  const disposeFinder = runtime.registerActiveActions({
+    sessionId: 'external-app:com.apple.finder',
+    appName: 'Finder',
+    realign: async () => {},
+    popOut: async () => {},
+  })
+  assert.equal(runtime.getActiveActions()?.appName, 'Finder')
+
+  const disposeCalc = runtime.registerActiveActions({
+    sessionId: 'external-app:com.apple.calculator',
+    appName: 'Calculator',
+    realign: async () => {},
+    popOut: async () => {},
+  })
+  assert.equal(runtime.getActiveActions()?.appName, 'Calculator')
+
+  // Stale cleanup for previous panel must not clear newer panel's actions.
+  disposeFinder()
+  assert.equal(runtime.getActiveActions()?.appName, 'Calculator')
+
+  disposeCalc()
+  assert.equal(runtime.getActiveActions(), null)
+  runtime.dispose()
 })

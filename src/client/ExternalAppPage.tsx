@@ -1,10 +1,10 @@
 /**
  * Main-column panel hosting the projected external macOS application window.
  *
- * Measures the viewport placeholder inside DSH's main screen area, streams
- * lifecycle state over `/api/window-projection.*`, and coordinates target
- * alignment, Accessibility permission recovery, fullscreen pause, and
- * ScreenCaptureKit preview rendering when DSH is in the foreground.
+ * Uses the entire main canvas without a redundant top toolbar (yielding top
+ * clearance automatically when DSH's left sidebar collapses behind traffic
+ * lights), syncs status to the sidebar launcher icon via `runtimeStore`, and
+ * exposes Realign / Pop out actions to DSH's sidebar More menu.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
@@ -20,6 +20,7 @@ import {
 import { createWindowProjectionApi, ProjectionApiError, type WindowProjectionApi } from './api.js'
 import type { ExternalAppLocaleKey } from './locales.js'
 import type { PreferencesStore } from './preferences.js'
+import type { ProjectionRuntimeStore } from './runtime-store.js'
 
 const STYLES = `
 .dsh-wp-page {
@@ -36,75 +37,11 @@ const STYLES = `
   font-family: var(--dsw-font-family);
 }
 
-.dsh-wp-toolbar {
+.dsh-wp-leading-guard {
   flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 48px;
-  box-sizing: border-box;
-  padding: 8px 16px 8px max(16px, var(--dsh-frame-leading-clearance, 16px));
-  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+  height: clamp(0px, calc(var(--dsh-frame-leading-clearance, 0px) * 999), var(--dsh-frame-top-clearance, 48px));
   background: var(--dsw-alias-bg-base);
   -webkit-app-region: drag;
-}
-
-.dsh-wp-identity {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  -webkit-app-region: no-drag;
-}
-
-.dsh-wp-dot {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-  background: var(--dsw-alias-label-tertiary);
-}
-
-.dsh-wp-dot[data-tone='live'] {
-  background: var(--dsw-alias-state-success, #22c55e);
-}
-
-.dsh-wp-dot[data-tone='warn'] {
-  background: var(--dsw-alias-state-warning, #f59e0b);
-}
-
-.dsh-wp-dot[data-tone='error'] {
-  background: var(--dsw-alias-state-error, #ef4444);
-}
-
-.dsh-wp-dot[data-tone='active'] {
-  background: var(--dsw-alias-state-business-primary);
-}
-
-.dsh-wp-title {
-  font-size: 13.5px;
-  line-height: 20px;
-  font-weight: 500;
-  color: var(--dsw-alias-label-primary);
-  white-space: nowrap;
-}
-
-.dsh-wp-badge {
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--dsw-alias-label-tertiary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.dsh-wp-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-  -webkit-app-region: no-drag;
 }
 
 .dsh-wp-btn {
@@ -189,6 +126,20 @@ const STYLES = `
   pointer-events: none;
 }
 
+.dsh-wp-minsize-pill {
+  position: absolute;
+  bottom: 12px;
+  right: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+  pointer-events: none;
+}
+
 .dsh-wp-card {
   display: flex;
   flex-direction: column;
@@ -232,6 +183,7 @@ const STYLES = `
 export type ExternalAppPageProps = PropsRuntime<'main'> & PropsLocale<'dsh-window-projection'> & {
   readonly app: ConfiguredApp
   readonly preferences: PreferencesStore
+  readonly runtimeStore: ProjectionRuntimeStore
   readonly api?: WindowProjectionApi
 }
 
@@ -276,35 +228,31 @@ function hasBlockingOverlay(): boolean {
   return active instanceof HTMLElement && active.isContentEditable
 }
 
-function toneForState(state: ProjectionSnapshot['state'] | undefined): 'live' | 'warn' | 'error' | 'active' | 'idle' {
-  switch (state) {
-    case 'liveAttached': return 'live'
-    case 'hostActive': return 'active'
-    case 'permissionRequired':
-    case 'suspended': return 'warn'
-    case 'error': return 'error'
-    default: return 'idle'
-  }
-}
-
-function statusKeyForState(state: ProjectionSnapshot['state'] | undefined): ExternalAppLocaleKey {
-  switch (state) {
-    case 'attaching': return 'statusAttaching'
-    case 'liveAttached': return 'statusLive'
-    case 'hostActive': return 'statusHostActive'
-    case 'suspended': return 'statusSuspended'
-    case 'permissionRequired': return 'statusPermission'
-    case 'detached': return 'statusDetached'
-    case 'error': return 'statusError'
-    default: return 'statusIdle'
-  }
-}
-
-export function ExternalAppPage({ t, app, preferences, api: injectedApi }: ExternalAppPageProps): ReactNode {
+export function ExternalAppPage({
+  t,
+  app,
+  preferences,
+  runtimeStore,
+  api: injectedApi,
+}: ExternalAppPageProps): ReactNode {
   const api = useMemo(() => injectedApi ?? createWindowProjectionApi(), [injectedApi])
   const prefs = useSyncExternalStore(preferences.subscribe, preferences.getSnapshot, preferences.getSnapshot)
+  const sharedSnapshot = useSyncExternalStore(
+    runtimeStore.subscribe,
+    runtimeStore.getSnapshot,
+    runtimeStore.getSnapshot,
+  )
   const sessionId = panelIdForBundleId(app.bundleId)
   const appName = app.displayName
+
+  const snapshot = useMemo(() => {
+    if (sharedSnapshot === null) return null
+    if (!sharedSnapshot.supported) return sharedSnapshot
+    if (sharedSnapshot.session !== null && sharedSnapshot.session.sessionId !== sessionId) {
+      return null
+    }
+    return sharedSnapshot
+  }, [sessionId, sharedSnapshot])
 
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const lastRectRef = useRef<SlotRect | null>(null)
@@ -316,11 +264,12 @@ export function ExternalAppPage({ t, app, preferences, api: injectedApi }: Exter
   const hoverReturnTimerRef = useRef<number | null>(null)
   const lastHoverPosRef = useRef<{ readonly x: number; readonly y: number } | null>(null)
 
-  const [snapshot, setSnapshot] = useState<ProjectionSnapshot | null>(null)
   const [fullscreen, setFullscreen] = useState<boolean>(readFullscreenAttr)
-  const [desktopAllowed, setDesktopAllowed] = useState<boolean>(isDarwinPlatformClient)
+  const [desktopAllowedState, setDesktopAllowedState] = useState<boolean>(isDarwinPlatformClient)
   const [busy, setBusy] = useState(false)
   const [localError, setLocalError] = useState<string | null>(null)
+
+  const desktopAllowed = desktopAllowedState && (snapshot?.supported ?? true)
 
   const cancelHoverReturn = useCallback(() => {
     if (hoverReturnTimerRef.current !== null) {
@@ -332,15 +281,10 @@ export function ExternalAppPage({ t, app, preferences, api: injectedApi }: Exter
 
   const applyOwnSnapshot = useCallback((next: ProjectionSnapshot) => {
     if (!next.supported) {
-      setDesktopAllowed(false)
-      setSnapshot(next)
-      return
+      setDesktopAllowedState(false)
     }
-    if (next.session !== null && next.session.sessionId !== sessionId) {
-      return
-    }
-    setSnapshot(next)
-  }, [sessionId])
+    runtimeStore.publish(next)
+  }, [runtimeStore])
 
   const connectTarget = useCallback(async (autoFocus = true, options: { manual?: boolean } = {}) => {
     const manual = options.manual === true
@@ -370,7 +314,7 @@ export function ExternalAppPage({ t, app, preferences, api: injectedApi }: Exter
       applyOwnSnapshot(next)
     } catch (error) {
       if (error instanceof ProjectionApiError && error.status === 403) {
-        setDesktopAllowed(false)
+        setDesktopAllowedState(false)
       } else {
         setLocalError(error instanceof Error ? error.message : String(error))
       }
@@ -380,15 +324,16 @@ export function ExternalAppPage({ t, app, preferences, api: injectedApi }: Exter
     }
   }, [api, app.appPath, app.bundleId, applyOwnSnapshot, preferences, sessionId])
 
-  const syncRect = useCallback(async () => {
+  const syncRect = useCallback(async (force = false) => {
     if (!connectedOnceRef.current || readFullscreenAttr()) return
     const rect = measureRect(viewportRef.current)
-    if (!rect || sameRect(rect, lastRectRef.current)) return
+    if (!rect) return
+    if (!force && sameRect(rect, lastRectRef.current)) return
     lastRectRef.current = rect
     const zoomFactor = typeof window !== 'undefined' ? (window.visualViewport?.scale ?? 1) : 1
     const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 0
     try {
-      await api.updateRect(rect, zoomFactor, viewportHeight, sessionId)
+      await api.updateRect(rect, zoomFactor, viewportHeight, sessionId, force)
     } catch {
       // Errors surface via SSE snapshot updates.
     }
@@ -396,7 +341,7 @@ export function ExternalAppPage({ t, app, preferences, api: injectedApi }: Exter
 
   const handleFocus = useCallback(async (force = true) => {
     if (!desktopAllowed || fullscreen) return
-    await syncRect()
+    await syncRect(false)
     try {
       const next = await api.focus({ sessionId, force })
       applyOwnSnapshot(next)
@@ -426,16 +371,22 @@ export function ExternalAppPage({ t, app, preferences, api: injectedApi }: Exter
   }, [api, applyOwnSnapshot])
 
   useEffect(() => {
-    if (!desktopAllowed) return
-    const stopStream = api.subscribe((next) => {
-      applyOwnSnapshot(next)
+    return runtimeStore.registerActiveActions({
+      sessionId,
+      appName,
+      realign: () => syncRect(true),
+      popOut: handlePopOut,
     })
+  }, [appName, handlePopOut, runtimeStore, sessionId, syncRect])
+
+  useEffect(() => {
+    if (!desktopAllowed) return
+    runtimeStore.ensureSubscribed(api)
 
     const controller = new AbortController()
     void api.status(controller.signal).then((initial) => {
       if (!initial.supported) {
-        setDesktopAllowed(false)
-        setSnapshot(initial)
+        applyOwnSnapshot(initial)
         return
       }
       if (!readFullscreenAttr() && !connectedOnceRef.current) {
@@ -445,7 +396,7 @@ export function ExternalAppPage({ t, app, preferences, api: injectedApi }: Exter
       }
     }).catch((error) => {
       if (error instanceof ProjectionApiError && error.status === 403) {
-        setDesktopAllowed(false)
+        setDesktopAllowedState(false)
       }
     })
 
@@ -457,14 +408,13 @@ export function ExternalAppPage({ t, app, preferences, api: injectedApi }: Exter
 
     return () => {
       controller.abort()
-      stopStream()
       window.removeEventListener('pagehide', onPageHide)
       window.removeEventListener('beforeunload', onPageHide)
       connectedOnceRef.current = false
       detachedByUserRef.current = false
       void api.suspend({ keepalive: true, sessionId })
     }
-  }, [api, applyOwnSnapshot, connectTarget, desktopAllowed, sessionId])
+  }, [api, applyOwnSnapshot, connectTarget, desktopAllowed, runtimeStore, sessionId])
 
   useEffect(() => {
     if (!desktopAllowed) return
@@ -489,7 +439,7 @@ export function ExternalAppPage({ t, app, preferences, api: injectedApi }: Exter
       if (!connectedOnceRef.current && !detachedByUserRef.current && !fullscreen && snapshot?.state !== 'permissionRequired') {
         void connectTarget(true)
       } else {
-        void syncRect()
+        void syncRect(false)
       }
     }
     const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(onResize) : null
@@ -604,60 +554,7 @@ export function ExternalAppPage({ t, app, preferences, api: injectedApi }: Exter
   return (
     <div className="dsh-wp-page">
       <style>{STYLES}</style>
-      <div className="dsh-wp-toolbar">
-        <div className="dsh-wp-identity">
-          <span className="dsh-wp-dot" data-tone={toneForState(state)} aria-hidden="true" />
-          <span className="dsh-wp-title">{appName}</span>
-          <span className="dsh-wp-badge">{t(statusKeyForState(state))}</span>
-          {showMinSize && snapshot?.minSize && (
-            <span className="dsh-wp-badge">
-              {t('hintMinSize', { width: snapshot.minSize.minWidth, height: snapshot.minSize.minHeight })}
-            </span>
-          )}
-        </div>
-        <div className="dsh-wp-actions">
-          {desktopAllowed && !fullscreen && state !== 'permissionRequired' && (
-            state === 'detached' || state === 'idle' || state === 'error' ? (
-              <button
-                type="button"
-                className="dsh-wp-btn dsh-wp-btn-primary"
-                disabled={busy}
-                onClick={() => { void connectTarget(true, { manual: true }) }}
-              >
-                {t('actionReconnectApp', { name: appName })}
-              </button>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  className="dsh-wp-btn dsh-wp-btn-primary"
-                  disabled={busy}
-                  onClick={() => { void handleFocus(true) }}
-                >
-                  {t('actionFocusApp', { name: appName })}
-                </button>
-                <button
-                  type="button"
-                  className="dsh-wp-btn"
-                  disabled={busy}
-                  onClick={() => { void syncRect() }}
-                >
-                  {t('actionSync')}
-                </button>
-                <button
-                  type="button"
-                  className="dsh-wp-btn"
-                  disabled={busy}
-                  onClick={() => { void handlePopOut() }}
-                >
-                  {t('actionPopOut')}
-                </button>
-              </>
-            )
-          )}
-        </div>
-      </div>
-
+      <div className="dsh-wp-leading-guard" data-window-drag="" aria-hidden="true" />
       <div
         ref={viewportRef}
         className="dsh-wp-viewport"
@@ -763,6 +660,11 @@ export function ExternalAppPage({ t, app, preferences, api: injectedApi }: Exter
             <p className="dsh-wp-card-desc">{t('hintLiveApp', { name: appName })}</p>
             {localError && <span className="dsh-wp-subtle-note">{localError}</span>}
           </div>
+        )}
+        {showMinSize && snapshot?.minSize && (
+          <span className="dsh-wp-minsize-pill">
+            {t('hintMinSize', { width: snapshot.minSize.minWidth, height: snapshot.minSize.minHeight })}
+          </span>
         )}
       </div>
     </div>

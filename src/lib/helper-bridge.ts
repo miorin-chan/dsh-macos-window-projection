@@ -188,6 +188,7 @@ export class HelperBridge {
       rect: input.rect,
       zoomFactor: input.zoomFactor,
       viewportHeight: input.viewportHeight,
+      ...(input.force !== undefined ? { force: input.force } : {}),
     })
     return { ok: true }
   }

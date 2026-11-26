@@ -1067,7 +1067,13 @@ final class ProjectionCoordinator: @unchecked Sendable {
     }
 
     if state == .liveAttached || state == .hostActive {
-      scheduleSyncTargetFrame(delayMs: 16)
+      let force = params["force"] as? Bool ?? false
+      if force {
+        pendingSyncWork?.cancel()
+        syncTargetFrame(force: true)
+      } else {
+        scheduleSyncTargetFrame(delayMs: 16)
+      }
     }
     emitResponse(id: reqId, result: ["ok": true])
   }
