@@ -1,5 +1,5 @@
-# Registers `@miorin/dsh-window-projection` Host routes (`/api/window-projection.*`)
+# Registers `@miorin/dsh-macos-window-projection` Host routes (`/api/window-projection.*`)
 # and Client sidebar/main panel registrations (macOS external app overlay).
 - insert:
-    - id: dsh-window-projection
-      name: '@miorin/dsh-window-projection'
+    - id: dsh-macos-window-projection
+      name: '@miorin/dsh-macos-window-projection'

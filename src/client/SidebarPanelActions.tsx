@@ -17,7 +17,7 @@ import type { ProjectionRuntimeStore } from './runtime-store.js'
 
 export type SidebarPanelActionsProps =
   PropsRuntime<'sidebar.panellist.actions'>
-  & PropsLocale<'dsh-window-projection'>
+  & PropsLocale<'dsh-macos-window-projection'>
   & {
     readonly runtimeStore: ProjectionRuntimeStore
   }

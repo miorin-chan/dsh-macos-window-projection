@@ -180,7 +180,7 @@ const STYLES = `
 }
 `
 
-export type ExternalAppPageProps = PropsRuntime<'main'> & PropsLocale<'dsh-window-projection'> & {
+export type ExternalAppPageProps = PropsRuntime<'main'> & PropsLocale<'dsh-macos-window-projection'> & {
   readonly app: ConfiguredApp
   readonly preferences: PreferencesStore
   readonly runtimeStore: ProjectionRuntimeStore

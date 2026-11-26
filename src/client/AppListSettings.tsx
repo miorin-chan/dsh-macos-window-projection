@@ -198,7 +198,7 @@ const SETTINGS_CSS = `
 }
 `
 
-export type AppListSettingsProps = PropsRuntime<'plugins.bundle.config'> & PropsLocale<'dsh-window-projection'> & {
+export type AppListSettingsProps = PropsRuntime<'plugins.bundle.config'> & PropsLocale<'dsh-macos-window-projection'> & {
   readonly store: AppStore
   readonly preferences: PreferencesStore
   readonly api: WindowProjectionApi
@@ -331,7 +331,7 @@ export function AppListSettings({
   const screenGranted = permissions?.screenRecording === true
 
   return (
-    <div className="dsh-wp-cfg" data-dsh-window-projection-settings="">
+    <div className="dsh-wp-cfg" data-dsh-macos-window-projection-settings="">
       <style>{SETTINGS_CSS}</style>
 
       <section className="dsh-wp-cfg-section" data-dsh-wp-permissions="">

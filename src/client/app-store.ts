@@ -11,7 +11,7 @@ import {
   type ConfiguredApp,
 } from '../lib/protocol.js'
 
-export const APPS_STORAGE_KEY = 'dsh-window-projection:apps:v1'
+export const APPS_STORAGE_KEY = 'dsh-macos-window-projection:apps:v1'
 
 export interface AppStore {
   getSnapshot(): readonly ConfiguredApp[]

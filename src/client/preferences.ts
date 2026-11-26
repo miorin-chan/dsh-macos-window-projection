@@ -7,7 +7,7 @@
 
 import type { ProjectionOptions } from '../lib/protocol.js'
 
-export const PREFERENCES_STORAGE_KEY = 'dsh-window-projection:prefs:v1'
+export const PREFERENCES_STORAGE_KEY = 'dsh-macos-window-projection:prefs:v1'
 
 export const DEFAULT_PROJECTION_OPTIONS: ProjectionOptions = {
   autoFocusOnHover: true,

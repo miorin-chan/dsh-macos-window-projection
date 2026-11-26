@@ -1,5 +1,5 @@
 /**
- * Host half of `dsh-window-projection`.
+ * Host half of `dsh-macos-window-projection`.
  *
  * Registers owner-only loopback routes under `/api/window-projection.*` to
  * resolve Spotlight apps, drive the macOS Swift window helper, and stream
@@ -238,7 +238,7 @@ export function apply(ctx: Context, config?: HostConfig, deps: HostRouteDependen
   ctx.effect(() => () => {
     lifetime.abort()
     void bridge.dispose()
-  }, 'dsh-window-projection: bridge lifetime')
+  }, 'dsh-macos-window-projection: bridge lifetime')
 
   const handlers = createRouteHandlers(bridge)
   const routes: readonly { path: string; method: ConnectionFetchMethod; handle: (req: Request) => Response | Promise<Response> }[] = [
@@ -271,7 +271,7 @@ export function apply(ctx: Context, config?: HostConfig, deps: HostRouteDependen
           return await route.handle(request)
         },
       }),
-      `dsh-window-projection: ${route.path}`,
+      `dsh-macos-window-projection: ${route.path}`,
     )
   }
 }

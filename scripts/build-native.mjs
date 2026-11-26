@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const SOURCE = resolve(ROOT, 'native/swift-helper/main.swift')
-const OUTPUT = resolve(ROOT, 'native/bin/dsh-window-projection-helper')
+const OUTPUT = resolve(ROOT, 'native/bin/dsh-macos-window-projection-helper')
 const CHECK = process.argv.includes('--check')
 
 if (process.platform !== 'darwin') {
@@ -26,11 +26,11 @@ if (CHECK) {
     console.error(`${OUTPUT} is missing; run \`node scripts/build-native.mjs\`.`)
     process.exit(1)
   }
-  console.log('native/bin/dsh-window-projection-helper is present.')
+  console.log('native/bin/dsh-macos-window-projection-helper is present.')
   process.exit(0)
 }
 
-const moduleCacheDir = join(tmpdir(), 'dsh-window-projection-swift-cache')
+const moduleCacheDir = join(tmpdir(), 'dsh-macos-window-projection-swift-cache')
 mkdirSync(dirname(OUTPUT), { recursive: true })
 mkdirSync(moduleCacheDir, { recursive: true })
 
@@ -53,4 +53,4 @@ execFileSync('swiftc', [
     SWIFT_MODULE_CACHE_PATH: moduleCacheDir,
   },
 })
-console.log('wrote native/bin/dsh-window-projection-helper')
+console.log('wrote native/bin/dsh-macos-window-projection-helper')

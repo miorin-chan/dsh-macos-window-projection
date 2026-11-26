@@ -1,4 +1,4 @@
-# dsh-window-projection
+# dsh-macos-window-projection
 
 [English](README.md)
 

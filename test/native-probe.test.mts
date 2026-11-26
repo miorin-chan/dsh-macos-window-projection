@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '../..')
-const HELPER = resolve(ROOT, 'native/bin/dsh-window-projection-helper')
+const HELPER = resolve(ROOT, 'native/bin/dsh-macos-window-projection-helper')
 
 test('compiled Swift helper --probe reports valid darwin JSON', { skip: process.platform !== 'darwin' }, () => {
   const output = execFileSync(HELPER, ['--probe'], { encoding: 'utf8' }).trim()

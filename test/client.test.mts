@@ -43,7 +43,7 @@ let registration: {
 }
 await import('../client.js')
 
-assert.equal(registration!.id, '@miorin/dsh-window-projection')
+assert.equal(registration!.id, '@miorin/dsh-macos-window-projection')
 const plugin = registration!.factory((id) => {
   if (id === 'react/jsx-runtime') return { jsx: () => null, jsxs: () => null, Fragment: Symbol('Fragment') }
   if (id === 'react') {
@@ -190,17 +190,17 @@ test('registers detail settings, dynamic per-app sidebar launchers, handles remo
   plugin.apply(ctx, { storage, api: fakeApi })
 
   // 8-locale dictionary registered
-  assert.ok(locales.has('dsh-window-projection'))
-  assert.equal(Object.keys(locales.get('dsh-window-projection')!).length, 8)
+  assert.ok(locales.has('dsh-macos-window-projection'))
+  assert.equal(Object.keys(locales.get('dsh-macos-window-projection')!).length, 8)
 
   // Plugin Detail settings and sidebar More menu actions registered
   const configEntries = slots.get('plugins.bundle.config') ?? []
   assert.equal(configEntries.length, 1)
-  assert.equal(configEntries[0]!.options.key, '@miorin/dsh-window-projection')
+  assert.equal(configEntries[0]!.options.key, '@miorin/dsh-macos-window-projection')
 
   const actionEntries = slots.get('sidebar.panellist.actions') ?? []
   assert.equal(actionEntries.length, 1)
-  assert.equal(actionEntries[0]!.options.id, 'dsh-window-projection:actions')
+  assert.equal(actionEntries[0]!.options.id, 'dsh-macos-window-projection:actions')
 
   // Initial Finder entry registered directly below Plugins (order 1)
   const initialPanels = slots.get('sidebar.panellist') ?? []
@@ -248,7 +248,7 @@ test('registers detail settings, dynamic per-app sidebar launchers, handles remo
   setActivePanel('external-app:com.apple.finder')
   for (const effect of effects) effect.dispose()
   assert.deepEqual(selectedPanels, [null])
-  assert.equal(locales.has('dsh-window-projection'), false)
+  assert.equal(locales.has('dsh-macos-window-projection'), false)
   assert.equal((slots.get('plugins.bundle.config') ?? []).length, 0)
   assert.equal((slots.get('sidebar.panellist.actions') ?? []).length, 0)
   assert.equal((slots.get('sidebar.panellist') ?? []).length, 0)

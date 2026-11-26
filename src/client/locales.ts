@@ -1,5 +1,5 @@
 /**
- * Eight-locale UI dictionary for `@miorin/dsh-window-projection`.
+ * Eight-locale UI dictionary for `@miorin/dsh-macos-window-projection`.
  */
 
 export const LABELS = {

@@ -1,4 +1,4 @@
-# dsh-window-projection
+# dsh-macos-window-projection
 
 [简体中文](README.zh.md)
 
@@ -24,7 +24,7 @@ Disable it in **Plugins** to unload and detach cleanly.
 
 ## Use
 
-- Open the **dsh-window-projection** detail page under **Plugins** to check or request macOS **Accessibility**
+- Open the **dsh-macos-window-projection** detail page under **Plugins** to check or request macOS **Accessibility**
   and optional **Screen Recording** permissions, toggle bidirectional hover-to-focus,
   and add macOS apps by Spotlight name (for example `Finder`, `访达`, `Calculator`, `计算器`, `Cursor`, `WeChat`).
 - Each configured app appears as **Open <App>** directly below **Plugins** in the top-left sidebar

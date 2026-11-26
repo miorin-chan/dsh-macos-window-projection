@@ -32,7 +32,7 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = existsSync(resolve(HERE, '../package.json'))
   ? resolve(HERE, '..')
   : resolve(HERE, '../..')
-export const DEFAULT_HELPER_PATH = resolve(PLUGIN_ROOT, 'native/bin/dsh-window-projection-helper')
+export const DEFAULT_HELPER_PATH = resolve(PLUGIN_ROOT, 'native/bin/dsh-macos-window-projection-helper')
 
 export interface HelperBridgeOptions {
   readonly helperPath?: string

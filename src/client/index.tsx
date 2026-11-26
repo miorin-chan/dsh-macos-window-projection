@@ -1,5 +1,5 @@
 /**
- * Browser half of `dsh-window-projection`.
+ * Browser half of `dsh-macos-window-projection`.
  *
  * Registers the Spotlight app-list configuration in Plugin Details (`plugins.bundle.config`)
  * and dynamically registers one left-sidebar launcher (`sidebar.panellist`, right below
@@ -32,8 +32,8 @@ import {
 } from './runtime-store.js'
 import { SidebarPanelActions } from './SidebarPanelActions.js'
 
-export const NS = 'dsh-window-projection'
-export const BUNDLE_ID = '@miorin/dsh-window-projection'
+export const NS = 'dsh-macos-window-projection'
+export const BUNDLE_ID = '@miorin/dsh-macos-window-projection'
 export const CONFIG_SLOT = 'plugins.bundle.config'
 /** Sits immediately below Plugins (order 0) and above Task manager (order 10). */
 export const BASE_PANEL_ORDER = 1
@@ -41,7 +41,7 @@ export const PANEL_ORDER_STEP = 0.01
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
-    'dsh-window-projection': ExternalAppLocaleKey
+    'dsh-macos-window-projection': ExternalAppLocaleKey
   }
 }
 
@@ -107,7 +107,7 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
   ctx.effect(
     () => ctx.slots.inject('sidebar.panellist.actions', () => ctx.slots.register({
       name: 'sidebar.panellist.actions',
-      id: 'dsh-window-projection:actions',
+      id: 'dsh-macos-window-projection:actions',
       order: 100,
       locale: NS,
     }, (props: PropsRuntime<'sidebar.panellist.actions'> & PropsLocale<typeof NS>) =>
