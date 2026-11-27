@@ -30,6 +30,7 @@ import {
   canReleasePanel,
   createProjectionRuntimeStore,
   statusToneForPanel,
+  type ProjectionRuntimeStore,
 } from './runtime-store.js'
 import { SidebarPanelActions } from './SidebarPanelActions.js'
 
@@ -114,6 +115,7 @@ export const inject = ['locale', 'slots', 'layout']
 export interface ClientApplyOptions {
   readonly storage?: Storage
   readonly api?: WindowProjectionApi
+  readonly runtimeStore?: ProjectionRuntimeStore
 }
 
 interface MountedAppEntry {
@@ -149,7 +151,7 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
   const storage = readableStorage(options.storage)
   const store = createAppStore(storage)
   const preferences = createPreferencesStore(storage)
-  const runtimeStore = createProjectionRuntimeStore()
+  const runtimeStore = options.runtimeStore ?? createProjectionRuntimeStore()
   const api = options.api ?? createWindowProjectionApi()
 
   ctx.effect(() => ctx.locale.register(NS, LABELS), `${NS}: locale`)
@@ -291,6 +293,22 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
 
     reconcile()
     const unsubscribe = store.subscribe(reconcile)
+    if (isDarwinDesktop()) {
+      runtimeStore.ensureSubscribed(api)
+    }
+    let lastActivationSeq = runtimeStore.getSnapshot()?.activationRequest?.seq ?? 0
+    const unsubscribeRuntime = runtimeStore.subscribe(() => {
+      const req = runtimeStore.getSnapshot()?.activationRequest
+      if (req === null || req === undefined || req.seq <= lastActivationSeq) return
+      lastActivationSeq = req.seq
+      const hasMountedPanel = Array.from(mounted.values()).some((entry) => entry.panelId === req.sessionId)
+      if (!hasMountedPanel || activePanelId() === req.sessionId) return
+      try {
+        ctx.layout.selectPanel(req.sessionId as MainPanelId)
+      } catch {
+        // Ignore if layout is disposing.
+      }
+    })
 
     // Hydrate the seeded default Finder entry with its localized name & macOS icon once.
     const defaultFinder = store.getSnapshot().find((item) => item.bundleId === DEFAULT_FINDER_APP.bundleId)
@@ -308,6 +326,7 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
 
     return () => {
       unsubscribe()
+      unsubscribeRuntime()
       for (const entry of mounted.values()) {
         if (activePanelId() === entry.panelId) {
           try {

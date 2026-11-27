@@ -117,6 +117,8 @@ export interface ProjectionSnapshot {
   readonly dshPid: number | null
   readonly dshWindowFound: boolean
   readonly session: BoundSessionInfo | null
+  readonly managedSessionIds?: readonly string[]
+  readonly activationRequest?: { readonly sessionId: string; readonly seq: number } | null
   readonly minSize: { readonly minWidth: number; readonly minHeight: number } | null
   readonly previewFrame: PreviewFrame | null
   readonly lastError: { readonly code: string; readonly message: string } | null

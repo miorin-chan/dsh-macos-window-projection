@@ -381,6 +381,31 @@ test('runtime store manages active actions safely and maps sidebar status tones'
   assert.equal(plugin.__test.canReleasePanel({ ...baseSnap, state: 'detached' }, 'external-app:com.apple.finder'), false)
   assert.equal(plugin.__test.canReleasePanel({ ...baseSnap, state: 'error' }, 'external-app:com.apple.finder'), false)
   assert.equal(plugin.__test.canReleasePanel({ ...baseSnap, state: 'detached', session: null }, 'external-app:com.apple.finder'), false)
+  assert.equal(
+    plugin.__test.canReleasePanel({
+      ...baseSnap,
+      state: 'suspended',
+      session: null,
+      managedSessionIds: ['external-app:com.apple.finder', 'external-app:com.apple.calculator'],
+    }, 'external-app:com.apple.finder'),
+    true,
+  )
+  assert.equal(
+    plugin.__test.canReleasePanel({
+      ...baseSnap,
+      state: 'liveAttached',
+      managedSessionIds: ['external-app:com.apple.calculator'],
+    }, 'external-app:com.apple.finder'),
+    false,
+  )
+  assert.equal(
+    plugin.__test.canReleasePanel({
+      ...baseSnap,
+      state: 'liveAttached',
+      managedSessionIds: ['external-app:com.apple.calculator'],
+    }, 'external-app:com.apple.calculator'),
+    true,
+  )
 
   let notifications = 0
   runtime.subscribe(() => {
@@ -413,4 +438,76 @@ test('runtime store manages active actions safely and maps sidebar status tones'
   disposeCalc()
   assert.equal(runtime.getActiveActions(), null)
   runtime.dispose()
+})
+
+test('auto-selects panel when activationRequest arrives and deduplicates seq', () => {
+  const storage = makeMemoryStorage()
+  const { ctx, effects, selectedPanels } = fakeContext('zh')
+  const runtimeStore = plugin.__test.createProjectionRuntimeStore()
+  const fakeApi = {
+    status: async () => ({
+      supported: true,
+      platform: 'darwin',
+      state: 'idle',
+      permissions: { accessibility: true, screenRecording: false },
+      dshPid: 1000,
+      dshWindowFound: true,
+      session: null,
+      managedSessionIds: [],
+      activationRequest: null,
+      minSize: null,
+      previewFrame: null,
+      lastError: null,
+    }),
+    subscribe: () => () => {},
+    requestPermissions: async () => ({}),
+    setOptions: async () => ({ ok: true }),
+    detach: async () => ({}),
+    resolveApp: async () => ({ found: false, query: 'Finder' }),
+  }
+
+  plugin.apply(ctx, { storage, api: fakeApi, runtimeStore })
+
+  const base = {
+    supported: true,
+    platform: 'darwin',
+    state: 'liveAttached',
+    permissions: { accessibility: true, screenRecording: false },
+    dshPid: 1000,
+    dshWindowFound: true,
+    session: null,
+    managedSessionIds: ['external-app:com.apple.finder'],
+    minSize: null,
+    previewFrame: null,
+    lastError: null,
+  }
+
+  runtimeStore.publish({
+    ...base,
+    activationRequest: { sessionId: 'external-app:com.apple.finder', seq: 1 },
+  })
+  assert.deepEqual(selectedPanels, ['external-app:com.apple.finder'])
+
+  // Duplicate seq or already-selected panel must not re-select.
+  runtimeStore.publish({
+    ...base,
+    activationRequest: { sessionId: 'external-app:com.apple.finder', seq: 1 },
+  })
+  assert.deepEqual(selectedPanels, ['external-app:com.apple.finder'])
+
+  // Unmounted sessionId is ignored cleanly.
+  runtimeStore.publish({
+    ...base,
+    activationRequest: { sessionId: 'external-app:com.example.missing', seq: 2 },
+  })
+  assert.deepEqual(selectedPanels, ['external-app:com.apple.finder'])
+
+  for (const effect of effects) effect.dispose()
+  assert.deepEqual(selectedPanels, ['external-app:com.apple.finder', null])
+  runtimeStore.publish({
+    ...base,
+    activationRequest: { sessionId: 'external-app:com.apple.finder', seq: 3 },
+  })
+  assert.deepEqual(selectedPanels, ['external-app:com.apple.finder', null])
+  runtimeStore.dispose()
 })

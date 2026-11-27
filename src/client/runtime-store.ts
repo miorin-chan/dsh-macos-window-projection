@@ -58,6 +58,9 @@ export function canReleasePanel(
   sessionId: string,
 ): boolean {
   if (snapshot === null || !snapshot.supported) return false
+  if (Array.isArray(snapshot.managedSessionIds)) {
+    return snapshot.managedSessionIds.includes(sessionId)
+  }
   if (snapshot.session === null || snapshot.session.sessionId !== sessionId) return false
   return snapshot.state === 'attaching'
     || snapshot.state === 'liveAttached'

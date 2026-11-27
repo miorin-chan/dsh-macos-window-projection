@@ -62,6 +62,8 @@ function initialSnapshot(platform: NodeJS.Platform, dshPid: number | null): Proj
     dshPid,
     dshWindowFound: false,
     session: null,
+    managedSessionIds: [],
+    activationRequest: null,
     minSize: null,
     previewFrame: null,
     lastError: null,
@@ -87,6 +89,7 @@ export class HelperBridge {
   private autoFocusOnHover = true
   private previewEnabled = false
   private windowDragMode: WindowDragMode = 'lock'
+  private activationSeq = 0
   private snapshot: ProjectionSnapshot
 
   constructor(options: HelperBridgeOptions = {}) {
@@ -246,7 +249,17 @@ export class HelperBridge {
     const normalized: SessionActionRequest = typeof input === 'boolean' ? { popOut: input } : input
     const popOut = normalized.popOut === true
     if (this.platform !== 'darwin' || this.child === null) {
-      this.snapshot = { ...this.snapshot, state: 'idle', session: null, minSize: null, previewFrame: null }
+      const nextIds = normalized.sessionId !== undefined
+        ? (this.snapshot.managedSessionIds ?? []).filter((id) => id !== normalized.sessionId)
+        : []
+      this.snapshot = {
+        ...this.snapshot,
+        state: 'idle',
+        session: null,
+        managedSessionIds: nextIds,
+        minSize: null,
+        previewFrame: null,
+      }
       this.publish()
       return this.snapshot
     }
@@ -257,8 +270,10 @@ export class HelperBridge {
       terminateOwned: !popOut && shouldTerminateOnCleanup(currentOwnership),
     })
     this.applyStatusPayload(result)
-    this.snapshot = { ...this.snapshot, minSize: null, previewFrame: null }
-    this.publish()
+    if (this.snapshot.session === null) {
+      this.snapshot = { ...this.snapshot, minSize: null, previewFrame: null }
+      this.publish()
+    }
     return this.snapshot
   }
 
@@ -342,6 +357,7 @@ export class HelperBridge {
           ...this.snapshot,
           state: 'detached',
           session: null,
+          managedSessionIds: [],
         }
         this.publish()
       }
@@ -445,15 +461,33 @@ export class HelperBridge {
         }
         break
       }
-      case 'targetClosed':
+      case 'activateSession': {
+        const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
+        if (sessionId !== '') {
+          this.activationSeq += 1
+          this.snapshot = {
+            ...this.snapshot,
+            activationRequest: { sessionId, seq: this.activationSeq },
+          }
+          this.publish()
+        }
+        break
+      }
+      case 'targetClosed': {
+        const closedId = typeof params.sessionId === 'string' ? params.sessionId : ''
+        const nextIds = Array.isArray(params.managedSessionIds)
+          ? params.managedSessionIds.filter((item): item is string => typeof item === 'string' && item !== '')
+          : (this.snapshot.managedSessionIds ?? []).filter((id) => id !== closedId)
         this.snapshot = {
           ...this.snapshot,
           state: 'detached',
           session: null,
           previewFrame: null,
+          managedSessionIds: nextIds,
         }
         this.publish()
         break
+      }
       case 'error': {
         const code = typeof params.code === 'string' ? params.code : 'helper-error'
         const message = typeof params.message === 'string' ? params.message : 'Unknown native helper error.'
@@ -476,6 +510,9 @@ export class HelperBridge {
     const dshPid = typeof raw.dshPid === 'number' ? raw.dshPid : this.snapshot.dshPid
     const dshWindowFound = typeof raw.dshWindowFound === 'boolean' ? raw.dshWindowFound : this.snapshot.dshWindowFound
     const session = isRecord(raw.session) ? parseSession(raw.session) : raw.session === null ? null : this.snapshot.session
+    const managedSessionIds = Array.isArray(raw.managedSessionIds)
+      ? raw.managedSessionIds.filter((item): item is string => typeof item === 'string' && item !== '')
+      : (this.snapshot.managedSessionIds ?? [])
     const sessionChanged = session?.sessionId !== this.snapshot.session?.sessionId
 
     this.snapshot = {
@@ -485,6 +522,7 @@ export class HelperBridge {
       dshPid,
       dshWindowFound,
       session,
+      managedSessionIds,
       ...(sessionChanged ? { minSize: null, previewFrame: null } : {}),
       ...(nextState === 'liveAttached' ? { previewFrame: null, lastError: null } : {}),
     }

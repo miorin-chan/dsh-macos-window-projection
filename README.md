@@ -29,17 +29,18 @@ Disable it in **Plugins** to unload and detach cleanly.
   choose child-window drag behavior (**Locked** / **Free move** / **Drag DSH**),
   and add macOS apps by Spotlight name (for example `Finder`, `访达`, `Calculator`, `计算器`, `Cursor`, `WeChat`).
 - Each configured app appears as **Open <App>** directly below **Plugins** in the top-left sidebar with its macOS icon,
-  a live projection status dot when selected, and an inline **Release** button while associated
+  a live projection status dot when selected, and a hover-revealed **Release** icon button (`↗`) while associated
   so you can stop window association cleanly at any time without closing the app.
 - Click any launcher to open or attach
   that app's window full-bleed inside DSH's main screen area (automatically yielding top clearance only
   while the left sidebar is collapsed).
-- Event-driven macOS workspace tracking preserves conjoined `Cmd+Tab` / Dock switching back
-  from third-party apps (staying in DSH if you click exposed DSH sidebar controls),
-  and automatically pauses and resumes across `Cmd+H` hide/unhide, window minimization, or desktop Space changes.
+- Event-driven macOS workspace tracking keeps each unreleased app associated even when you switch between multiple apps
+  or return to chat/plugins: switching natively via `Cmd+Tab` / Dock / Mission Control back
+  to any managed app automatically raises DSH behind it and selects its DSH panel via a two-phase activation handshake,
+  while `Cmd+H` hide/unhide, window minimization, and Space changes pause and resume cleanly.
 - With hover-to-focus enabled (on by default), moving the pointer onto exposed DSH UI pre-activates DSH
   so your first click acts immediately, and resting back inside the main viewport returns focus to the external app.
-- Use the inline **Release** button inside **Open <App>**, or **More (`...`)** beneath the sidebar launcher list
+- Hover **Open <App>** to click the **Release** icon (`↗`), or use **More (`...`)** beneath the sidebar launcher list
   to **Realign <App>** or **Pop out <App>** back to its own desktop window without terminating the app.
 
 ## Limitations

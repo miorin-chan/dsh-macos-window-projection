@@ -562,13 +562,27 @@ private enum WindowDragMode: String {
   case moveHost
 }
 
-private enum SuspendReason: Hashable {
-  case panelHidden
-  case dshMinimized
-  case targetMinimized
-  case dshHidden
-  case targetHidden
-  case differentSpace
+private struct ManagedSession {
+  let sessionId: String
+  let bundleId: String
+  var appPath: String?
+  var pid: pid_t
+  var appElement: AXUIElement
+  var window: AXUIElement
+  var windowId: CGWindowID?
+  var movable: Bool
+  var resizable: Bool
+  var hidden: Bool
+  var minimized: Bool
+  var observer: AXObserver?
+  var lastTargetBounds: CGRect?
+}
+
+private enum ConjoinedLiftPhase {
+  case idle
+  case settlingBeforeLift(sessionId: String)
+  case awaitingDshActivation(sessionId: String, attempt: Int, deadline: DispatchTime)
+  case awaitingTargetRefocus(sessionId: String, deadline: DispatchTime)
 }
 
 private let kSyntheticDragAbortUserData: Int64 = 0x44534855
@@ -598,40 +612,37 @@ final class ProjectionCoordinator: @unchecked Sendable {
   private var dshWindow: AXUIElement?
   private var dshWindowId: CGWindowID?
   private var dshObserver: AXObserver?
+  private var dshHidden = false
+  private var dshMinimized = false
+  private var differentSpace = false
 
-  private var targetBundleId = kDefaultTargetBundleId
-  private var targetAppPath: String?
-  private var targetPid: pid_t?
-  private var targetAppElement: AXUIElement?
-  private var targetWindow: AXUIElement?
-  private var targetWindowId: CGWindowID?
-  private var targetObserver: AXObserver?
-  private var targetMovable = true
-  private var targetResizable = true
+  private var managedSessions: [String: ManagedSession] = [:]
+  private var activeSessionId: String?
+  private var activeSession: ManagedSession? {
+    activeSessionId.flatMap { managedSessions[$0] }
+  }
 
   private var latestSlotRect: SlotRect?
   private var zoomFactor: Double = 1.0
   private var viewportHeight: Double?
 
   private var lastWrittenFrame: CGRect?
-  private var lastTargetBounds: CGRect?
   private var suppressEchoUntil: DispatchTime = .now()
   private var suppressDshEchoUntil: DispatchTime = .now()
   private var pendingSyncWork: DispatchWorkItem?
   private var pendingSnapBackWork: DispatchWorkItem?
   private var pendingMoveHostSettleWork: DispatchWorkItem?
-  private var pendingConjoinedRaiseWork: DispatchWorkItem?
-  private var pendingSpaceCheckWork: DispatchWorkItem?
+  private var pendingConjoinedWork: DispatchWorkItem?
+  private var pendingSpaceCheckWorks: [DispatchWorkItem] = []
+  private var pendingSpaceResumeSessionId: String?
   private var lastPreviewAt: Date = .distantPast
   private var previewInFlight = false
   private var permissionTimer: DispatchSourceTimer?
   private var permissionPollKind: String = "accessibility"
   private var permissionPollDeadline: Date = .distantPast
 
-  private var suspendReasons = Set<SuspendReason>()
   private var lastFrontmostPid: pid_t?
-  private var conjoinedRaisePending = false
-  private var conjoinedRaiseUntil: DispatchTime = .now()
+  private var conjoinedLiftPhase: ConjoinedLiftPhase = .idle
 
   private var autoFocusOnHover: Bool = true
   private var previewEnabled: Bool = false
@@ -802,16 +813,16 @@ final class ProjectionCoordinator: @unchecked Sendable {
     }
 
     var session: [String: Any]?
-    if let targetPid, let targetWindowId {
+    if let current = activeSession, let wid = current.windowId {
       session = [
-        "sessionId": sessionId,
-        "bundleId": targetBundleId,
-        "pid": Int(targetPid),
-        "cgWindowId": Int(targetWindowId),
+        "sessionId": current.sessionId,
+        "bundleId": current.bundleId,
+        "pid": Int(current.pid),
+        "cgWindowId": Int(wid),
         "ownership": "attached",
         "capability": [
-          "movable": targetMovable,
-          "resizable": targetResizable,
+          "movable": current.movable,
+          "resizable": current.resizable,
         ],
       ]
     }
@@ -822,6 +833,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
       "dshPid": dshPid.map { Int($0) } as Any,
       "dshWindowFound": dshFound,
       "session": session as Any,
+      "managedSessionIds": Array(managedSessions.keys).sorted(),
     ]
   }
 
@@ -902,7 +914,67 @@ final class ProjectionCoordinator: @unchecked Sendable {
 
   private func isStaleSessionParam(_ params: [String: Any]) -> Bool {
     guard let reqSid = params["sessionId"] as? String, !reqSid.isEmpty else { return false }
-    return reqSid != sessionId
+    return reqSid != activeSessionId
+  }
+
+  private func isConjoinedLiftActive(for sessionId: String) -> Bool {
+    switch conjoinedLiftPhase {
+    case .settlingBeforeLift(let sid),
+         .awaitingDshActivation(let sid, _, _),
+         .awaitingTargetRefocus(let sid, _):
+      return sid == sessionId
+    case .idle:
+      return false
+    }
+  }
+
+  private func cancelConjoinedLift() {
+    pendingConjoinedWork?.cancel()
+    pendingConjoinedWork = nil
+    conjoinedLiftPhase = .idle
+  }
+
+  private func cancelSpaceChecks() {
+    for work in pendingSpaceCheckWorks {
+      work.cancel()
+    }
+    pendingSpaceCheckWorks.removeAll()
+  }
+
+  private func ensureDshWindowBound(hintPid: pid_t?) -> Bool {
+    if let existingWin = dshWindow,
+       axFrame(existingWin) != nil,
+       let existingPid = dshPid,
+       NSRunningApplication(processIdentifier: existingPid)?.isTerminated != true
+    {
+      if dshWindowId == nil {
+        dshWindowId = cgWindowIdForAXWindow(existingWin, pid: existingPid)
+      }
+      if dshObserver == nil {
+        installDshObserver(pid: existingPid, window: existingWin)
+      }
+      return true
+    }
+
+    guard let dshApp = findDshApplication(hintPid: hintPid) else {
+      return false
+    }
+    let pid = dshApp.processIdentifier
+    let dshAx = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(dshAx, kAxTimeoutSeconds)
+    guard let dshWin = pickMainWindow(for: pid, appElement: dshAx, strictStandardOnly: true) else {
+      return false
+    }
+
+    cleanupDshObserver()
+    dshPid = pid
+    dshAppElement = dshAx
+    dshWindow = dshWin
+    dshWindowId = cgWindowIdForAXWindow(dshWin, pid: pid)
+    dshHidden = dshApp.isHidden
+    dshMinimized = (axBool(dshWin, kAXMinimizedAttribute as CFString) == true)
+    installDshObserver(pid: pid, window: dshWin)
+    return true
   }
 
   private func resolveTargetUrl(bundleId: String, appPath: String?) -> URL? {
@@ -925,18 +997,6 @@ final class ProjectionCoordinator: @unchecked Sendable {
     pendingSyncWork?.cancel()
     pendingSnapBackWork?.cancel()
     pendingMoveHostSettleWork?.cancel()
-    pendingConjoinedRaiseWork?.cancel()
-    pendingConjoinedRaiseWork = nil
-    pendingSpaceCheckWork?.cancel()
-    pendingSpaceCheckWork = nil
-    suspendReasons.removeAll()
-    conjoinedRaisePending = false
-    conjoinedRaiseUntil = .now()
-    stopDragEventTap()
-    cleanupTargetObserver()
-    cleanupDshObserver()
-    lastWrittenFrame = nil
-    lastTargetBounds = nil
 
     if let hover = params["autoFocusOnHover"] as? Bool {
       autoFocusOnHover = hover
@@ -950,11 +1010,11 @@ final class ProjectionCoordinator: @unchecked Sendable {
       windowDragMode = parsedMode
     }
 
-    if let sid = params["sessionId"] as? String, !sid.isEmpty {
-      sessionId = sid
-    }
-    targetBundleId = (params["bundleId"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? kDefaultTargetBundleId
-    targetAppPath = (params["appPath"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+    let bundleId = (params["bundleId"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? kDefaultTargetBundleId
+    let appPath = (params["appPath"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+    let reqSid = (params["sessionId"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "external-app:\(bundleId)"
+    let autoFocus = params["autoFocus"] as? Bool ?? true
+    let initialPath = params["initialPath"] as? String
 
     if let rect = parseSlotRect(params["rect"] as? [String: Any]) {
       latestSlotRect = rect
@@ -967,57 +1027,121 @@ final class ProjectionCoordinator: @unchecked Sendable {
     }
 
     let hintPid = (params["dshPid"] as? NSNumber).map { pid_t($0.int32Value) }
-    guard let dshApp = findDshApplication(hintPid: hintPid) else {
-      emitError("dsh-not-found", "Could not locate running DeepSeek Harness application.")
+    guard ensureDshWindowBound(hintPid: hintPid) else {
+      let errMsg = findDshApplication(hintPid: hintPid) == nil
+        ? ("dsh-not-found", "Could not locate running DeepSeek Harness application.")
+        : ("dsh-window-not-found", "Could not locate a standard DeepSeek Harness window.")
+      emitError(errMsg.0, errMsg.1)
       emitResponse(id: reqId, result: currentStatusPayload())
       return
     }
+    if lastFrontmostPid == nil {
+      lastFrontmostPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    }
 
-    dshPid = dshApp.processIdentifier
-    let dshAx = AXUIElementCreateApplication(dshApp.processIdentifier)
-    AXUIElementSetMessagingTimeout(dshAx, kAxTimeoutSeconds)
-    dshAppElement = dshAx
+    // Reuse an existing unreleased live session for this panel if still open.
+    if var existing = managedSessions[reqSid],
+       let app = NSRunningApplication(processIdentifier: existing.pid),
+       !app.isTerminated,
+       axFrame(existing.window) != nil
+    {
+      if activeSessionId != reqSid {
+        lastWrittenFrame = nil
+      }
+      activeSessionId = reqSid
+      differentSpace = false
+      pendingSpaceResumeSessionId = nil
 
-    guard let dshWin = pickMainWindow(for: dshApp.processIdentifier, appElement: dshAx, strictStandardOnly: true) else {
-      emitError("dsh-window-not-found", "Could not locate a standard DeepSeek Harness window.")
+      if isConjoinedLiftActive(for: reqSid) {
+        updateDragEventTap()
+        updatePointerMonitor()
+        emitEvent("stateChanged", params: currentStatusPayload())
+        emitResponse(id: reqId, result: currentStatusPayload())
+        return
+      }
+
+      if app.isHidden {
+        app.unhide()
+      }
+      if axBool(existing.window, kAXMinimizedAttribute as CFString) == true {
+        _ = AXUIElementSetAttributeValue(existing.window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+      }
+      existing.hidden = false
+      existing.minimized = false
+      if existing.windowId == nil {
+        existing.windowId = cgWindowIdForAXWindow(existing.window, pid: existing.pid)
+      }
+      managedSessions[reqSid] = existing
+
+      let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+      if state == .liveAttached, frontPid == existing.pid, isDshDirectlyBehindTarget(for: existing) {
+        if windowDragMode != .free {
+          syncTargetFrame(force: false)
+        }
+        refreshHoverBackArming()
+        updateDragEventTap()
+        updatePointerMonitor()
+        emitEvent("stateChanged", params: currentStatusPayload())
+        emitResponse(id: reqId, result: currentStatusPayload())
+        return
+      }
+
+      if state == .suspended || state == .idle || state == .detached {
+        state = .hostActive
+      }
+      if windowDragMode != .free || frontPid == dshPid {
+        syncTargetFrame(force: true)
+      }
+      if autoFocus && (frontPid == dshPid || frontPid == existing.pid) {
+        focusActiveTargetWindow()
+      } else {
+        transition(to: .hostActive)
+        if frontPid == dshPid {
+          schedulePreviewCapture(immediate: true)
+        }
+      }
       emitResponse(id: reqId, result: currentStatusPayload())
       return
+    } else if managedSessions[reqSid] != nil {
+      cleanupSessionObserver(reqSid)
+      managedSessions.removeValue(forKey: reqSid)
     }
-    dshWindow = dshWin
-    dshWindowId = cgWindowIdForAXWindow(dshWin, pid: dshApp.processIdentifier)
-    lastFrontmostPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
-    installDshObserver(pid: dshApp.processIdentifier, window: dshWin)
 
+    cancelConjoinedLift()
+    stopDragEventTap()
+    stopPointerMonitor()
+    lastWrittenFrame = nil
+    differentSpace = false
+    pendingSpaceResumeSessionId = nil
+
+    activeSessionId = reqSid
     transition(to: .attaching)
 
-    let autoFocus = params["autoFocus"] as? Bool ?? true
-    let initialPath = params["initialPath"] as? String
-
-    let wasRunning = NSRunningApplication.runningApplications(withBundleIdentifier: targetBundleId).first(where: { !$0.isTerminated })
-    guard let targetApp = ensureTargetRunning(bundleId: targetBundleId, appPath: targetAppPath) else {
-      emitError("target-launch-failed", "Could not launch \(targetBundleId).")
+    let wasRunning = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).first(where: { !$0.isTerminated })
+    guard let targetApp = ensureTargetRunning(bundleId: bundleId, appPath: appPath) else {
+      activeSessionId = nil
+      emitError("target-launch-failed", "Could not launch \(bundleId).")
       emitResponse(id: reqId, result: currentStatusPayload())
       return
     }
 
-    targetPid = targetApp.processIdentifier
-    let targetAx = AXUIElementCreateApplication(targetApp.processIdentifier)
+    let pid = targetApp.processIdentifier
+    let targetAx = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(targetAx, kAxTimeoutSeconds)
-    targetAppElement = targetAx
 
-    let strictStandard = (targetBundleId == kDefaultTargetBundleId)
-    var targetWin = pickMainWindow(for: targetApp.processIdentifier, appElement: targetAx, strictStandardOnly: strictStandard)
+    let strictStandard = (bundleId == kDefaultTargetBundleId)
+    var targetWin = pickMainWindow(for: pid, appElement: targetAx, strictStandardOnly: strictStandard)
 
     if targetWin == nil {
-      if targetBundleId == kDefaultTargetBundleId {
+      if bundleId == kDefaultTargetBundleId {
         openDefaultFinderWindow(initialPath: initialPath)
-        targetWin = waitForWindow(pid: targetApp.processIdentifier, appElement: targetAx, strictStandardOnly: true, timeoutSeconds: 2.5)
+        targetWin = waitForWindow(pid: pid, appElement: targetAx, strictStandardOnly: true, timeoutSeconds: 2.5)
       } else {
         if wasRunning != nil {
-          reopenApplicationWindow(bundleId: targetBundleId, appPath: targetAppPath)
+          reopenApplicationWindow(bundleId: bundleId, appPath: appPath)
         }
         targetWin = waitForWindow(
-          pid: targetApp.processIdentifier,
+          pid: pid,
           appElement: targetAx,
           strictStandardOnly: false,
           timeoutSeconds: wasRunning == nil ? 4.5 : 3.0
@@ -1026,7 +1150,8 @@ final class ProjectionCoordinator: @unchecked Sendable {
     }
 
     guard let boundWindow = targetWin else {
-      emitError("target-window-not-found", "Target application (\(targetBundleId)) has no open window to embed.")
+      activeSessionId = nil
+      emitError("target-window-not-found", "Target application (\(bundleId)) has no open window to embed.")
       emitResponse(id: reqId, result: currentStatusPayload())
       return
     }
@@ -1038,12 +1163,19 @@ final class ProjectionCoordinator: @unchecked Sendable {
       _ = AXUIElementSetAttributeValue(boundWindow, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
     }
 
-    bindTargetWindow(boundWindow, pid: targetApp.processIdentifier)
+    let session = createAndRegisterSession(
+      sessionId: reqSid,
+      bundleId: bundleId,
+      appPath: appPath,
+      pid: pid,
+      appElement: targetAx,
+      window: boundWindow
+    )
     syncTargetFrame(force: true)
 
     let activeBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-    if autoFocus && (activeBundle == kDshBundleId || activeBundle == targetBundleId) {
-      focusTargetWindow()
+    if autoFocus && (activeBundle == kDshBundleId || activeBundle == session.bundleId) {
+      focusActiveTargetWindow()
     } else if activeBundle == kDshBundleId {
       transition(to: .hostActive)
       schedulePreviewCapture(immediate: true)
@@ -1143,25 +1275,50 @@ final class ProjectionCoordinator: @unchecked Sendable {
     return windows.first
   }
 
-  private func bindTargetWindow(_ window: AXUIElement, pid: pid_t) {
-    targetWindow = window
-    targetWindowId = cgWindowIdForAXWindow(window, pid: pid)
-    targetMovable = isSettable(window, kAXPositionAttribute as CFString)
-    targetResizable = isSettable(window, kAXSizeAttribute as CFString)
-    suspendReasons.remove(.targetMinimized)
-    installTargetObserver(pid: pid, window: window)
+  @discardableResult
+  private func createAndRegisterSession(
+    sessionId sid: String,
+    bundleId: String,
+    appPath: String?,
+    pid: pid_t,
+    appElement: AXUIElement,
+    window: AXUIElement
+  ) -> ManagedSession {
+    cleanupSessionObserver(sid)
+    let wid = cgWindowIdForAXWindow(window, pid: pid)
+    let movable = isSettable(window, kAXPositionAttribute as CFString)
+    let resizable = isSettable(window, kAXSizeAttribute as CFString)
+    let obs = installTargetObserver(pid: pid, window: window)
+    let session = ManagedSession(
+      sessionId: sid,
+      bundleId: bundleId,
+      appPath: appPath,
+      pid: pid,
+      appElement: appElement,
+      window: window,
+      windowId: wid,
+      movable: movable,
+      resizable: resizable,
+      hidden: false,
+      minimized: false,
+      observer: obs,
+      lastTargetBounds: axFrame(window)
+    )
+    managedSessions[sid] = session
 
     emitEvent("windowBound", params: [
-      "sessionId": sessionId,
-      "bundleId": targetBundleId,
+      "sessionId": sid,
+      "bundleId": bundleId,
       "pid": Int(pid),
-      "cgWindowId": Int(targetWindowId ?? 0),
+      "cgWindowId": Int(wid ?? 0),
       "ownership": "attached",
       "capability": [
-        "movable": targetMovable,
-        "resizable": targetResizable,
+        "movable": movable,
+        "resizable": resizable,
       ],
+      "managedSessionIds": Array(managedSessions.keys).sorted(),
     ])
+    return session
   }
 
   // MARK: - Rect & Geometry Sync
@@ -1183,7 +1340,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
       viewportHeight = vh
     }
 
-    if state == .liveAttached || state == .hostActive {
+    if activeSession != nil && (state == .liveAttached || state == .hostActive) {
       let force = params["force"] as? Bool ?? false
       if force {
         pendingSyncWork?.cancel()
@@ -1215,12 +1372,14 @@ final class ProjectionCoordinator: @unchecked Sendable {
     guard state != .suspended && state != .detached && state != .idle && state != .permissionRequired else {
       return
     }
-    guard let dshWin = dshWindow,
-          let targetWin = targetWindow,
+    guard let sid = activeSessionId,
+          let current = managedSessions[sid],
+          let dshWin = dshWindow,
           let slot = latestSlotRect,
           let dshFrame = axFrame(dshWin)
     else { return }
 
+    let targetWin = current.window
     let topOffset = computeTopOffset(dshHeight: Double(dshFrame.height))
 
     let desiredX = (Double(dshFrame.origin.x) + slot.x * zoomFactor).rounded()
@@ -1241,11 +1400,11 @@ final class ProjectionCoordinator: @unchecked Sendable {
     suppressEchoUntil = .now() + .milliseconds(140)
     lastWrittenFrame = desiredRect
 
-    if targetResizable && targetMovable {
+    if current.resizable && current.movable {
       setAXSize(targetWin, desiredRect.size)
       setAXPoint(targetWin, desiredRect.origin)
       setAXSize(targetWin, desiredRect.size)
-    } else if targetMovable {
+    } else if current.movable {
       if let actual = axSize(targetWin, kAXSizeAttribute as CFString) {
         let centeredX = desiredRect.origin.x + max(0, (desiredRect.width - actual.width) / 2.0)
         let centeredY = desiredRect.origin.y + max(0, (desiredRect.height - actual.height) / 2.0)
@@ -1258,30 +1417,22 @@ final class ProjectionCoordinator: @unchecked Sendable {
     if let actual = axSize(targetWin, kAXSizeAttribute as CFString) {
       if actual.width > desiredRect.width + 2 || actual.height > desiredRect.height + 2 {
         emitEvent("minSizeChanged", params: [
-          "sessionId": sessionId,
+          "sessionId": sid,
           "minWidth": Int(ceil(actual.width)),
           "minHeight": Int(ceil(actual.height)),
         ])
       }
     }
-    lastTargetBounds = axFrame(targetWin) ?? desiredRect
+    managedSessions[sid]?.lastTargetBounds = axFrame(targetWin) ?? desiredRect
   }
 
   // MARK: - Focus / Suspend / Detach
 
-  private func hasBoundSession() -> Bool {
-    targetPid != nil
-      && targetWindow != nil
-      && dshPid != nil
-      && dshWindow != nil
-      && state != .idle
-      && state != .detached
-      && state != .permissionRequired
-      && state != .error
-  }
-
-  private func bothWindowsOnActiveSpace() -> Bool {
-    guard let dshWid = dshWindowId, let targetWid = targetWindowId else { return true }
+  private func bothWindowsOnActiveSpace(for session: ManagedSession? = nil) -> Bool {
+    guard let targetSession = session ?? activeSession,
+          let dshWid = dshWindowId,
+          let targetWid = targetSession.windowId
+    else { return true }
     let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
     guard let infoList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]],
           !infoList.isEmpty
@@ -1296,10 +1447,10 @@ final class ProjectionCoordinator: @unchecked Sendable {
     return ids.contains(dshWid) && ids.contains(targetWid)
   }
 
-  private func isDshDirectlyBehindTarget() -> Bool {
-    guard let dshWid = dshWindowId,
+  private func isDshDirectlyBehindTarget(for session: ManagedSession? = nil) -> Bool {
+    guard let targetSession = session ?? activeSession,
+          let dshWid = dshWindowId,
           let dshPid,
-          let targetPid,
           let dshWin = dshWindow,
           let dshFrame = axFrame(dshWin)
     else { return false }
@@ -1319,7 +1470,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
       if wid == dshWid {
         return true
       }
-      if ownerPid != targetPid && ownerPid != dshPid,
+      if ownerPid != targetSession.pid && ownerPid != dshPid,
          let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
          let bounds = CGRect(dictionaryRepresentation: boundsDict),
          bounds.width > 1, bounds.height > 1,
@@ -1331,12 +1482,12 @@ final class ProjectionCoordinator: @unchecked Sendable {
     return false
   }
 
-  private func raiseDshWindowForPairing() {
+  private func raiseDshWindowForPairing(aggressive: Bool = false) {
     guard let dshApp = dshAppElement, let dshWin = dshWindow else { return }
     let err = AXUIElementSetAttributeValue(dshApp, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-    if err != .success, let dshPid {
+    if (aggressive || err != .success), let dshPid {
       DispatchQueue.main.async {
-        NSRunningApplication(processIdentifier: dshPid)?.activate()
+        NSRunningApplication(processIdentifier: dshPid)?.activate(options: [.activateIgnoringOtherApps])
       }
     }
     _ = AXUIElementPerformAction(dshWin, kAXRaiseAction as CFString)
@@ -1367,31 +1518,174 @@ final class ProjectionCoordinator: @unchecked Sendable {
     return slotScreenRect.contains(pointer)
   }
 
-  private func scheduleConjoinedLiftFromTarget() {
-    pendingConjoinedRaiseWork?.cancel()
-    conjoinedRaisePending = true
-    conjoinedRaiseUntil = .now() + .milliseconds(350)
-    raiseDshWindowForPairing()
+  private func scheduleSpaceChecks() {
+    cancelSpaceChecks()
+    for delayMs in [220, 550] {
+      let work = DispatchWorkItem { [weak self] in
+        self?.checkSpacePresence()
+      }
+      pendingSpaceCheckWorks.append(work)
+      axQueue.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: work)
+    }
+  }
+
+  private func beginConjoinedLift(for sid: String) {
+    cancelConjoinedLift()
+    conjoinedLiftPhase = .settlingBeforeLift(sessionId: sid)
+    let work = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.pendingConjoinedWork = nil
+      guard case .settlingBeforeLift(let phaseSid) = self.conjoinedLiftPhase,
+            phaseSid == sid,
+            self.activeSessionId == sid,
+            let session = self.managedSessions[sid],
+            !self.dshHidden, !self.dshMinimized,
+            !session.hidden, !session.minimized
+      else {
+        self.conjoinedLiftPhase = .idle
+        return
+      }
+
+      let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+      guard frontPid == session.pid else {
+        self.conjoinedLiftPhase = .idle
+        return
+      }
+
+      guard self.bothWindowsOnActiveSpace(for: session) else {
+        self.differentSpace = true
+        self.pendingSpaceResumeSessionId = sid
+        self.conjoinedLiftPhase = .idle
+        self.transition(to: .suspended)
+        self.scheduleSpaceChecks()
+        return
+      }
+
+      if self.isDshDirectlyBehindTarget(for: session) {
+        self.conjoinedLiftPhase = .idle
+        if self.state == .suspended {
+          self.state = .hostActive
+        }
+        if self.windowDragMode != .free {
+          self.syncTargetFrame(force: true)
+        }
+        self.refreshHoverBackArming()
+        self.transition(to: .liveAttached)
+        return
+      }
+
+      self.requestDshLiftAttempt(sessionId: sid, attempt: 1)
+    }
+    pendingConjoinedWork = work
+    axQueue.asyncAfter(deadline: .now() + .milliseconds(30), execute: work)
+  }
+
+  private func requestDshLiftAttempt(sessionId sid: String, attempt: Int) {
+    pendingConjoinedWork?.cancel()
+    let timeoutMs = attempt == 1 ? 260 : 280
+    conjoinedLiftPhase = .awaitingDshActivation(sessionId: sid, attempt: attempt, deadline: .now() + .milliseconds(450))
+    raiseDshWindowForPairing(aggressive: true)
+
+    let timeoutWork = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.pendingConjoinedWork = nil
+      guard case .awaitingDshActivation(let curSid, let curAttempt, _) = self.conjoinedLiftPhase,
+            curSid == sid,
+            curAttempt == attempt,
+            self.activeSessionId == sid,
+            let session = self.managedSessions[sid]
+      else { return }
+
+      let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+      if frontPid == self.dshPid {
+        self.completeConjoinedLiftToTarget(sessionId: sid)
+      } else if attempt == 1, frontPid == session.pid, !self.isDshDirectlyBehindTarget(for: session) {
+        self.requestDshLiftAttempt(sessionId: sid, attempt: 2)
+      } else {
+        self.conjoinedLiftPhase = .idle
+        if frontPid == session.pid {
+          if self.state == .suspended {
+            self.state = .hostActive
+          }
+          if self.windowDragMode != .free {
+            self.syncTargetFrame(force: true)
+          }
+          self.refreshHoverBackArming()
+          self.transition(to: .liveAttached)
+        }
+      }
+    }
+    pendingConjoinedWork = timeoutWork
+    axQueue.asyncAfter(deadline: .now() + .milliseconds(timeoutMs), execute: timeoutWork)
+  }
+
+  private func completeConjoinedLiftToTarget(sessionId sid: String) {
+    pendingConjoinedWork?.cancel()
+    conjoinedLiftPhase = .awaitingTargetRefocus(sessionId: sid, deadline: .now() + .milliseconds(400))
 
     let work = DispatchWorkItem { [weak self] in
       guard let self else { return }
-      self.pendingConjoinedRaiseWork = nil
-      let stillPending = self.conjoinedRaisePending
-      self.conjoinedRaisePending = false
-      self.conjoinedRaiseUntil = stillPending ? (.now() + .milliseconds(80)) : .now()
-      guard self.hasBoundSession(), self.suspendReasons.isEmpty else { return }
+      self.pendingConjoinedWork = nil
+      guard case .awaitingTargetRefocus(let curSid, _) = self.conjoinedLiftPhase,
+            curSid == sid,
+            self.activeSessionId == sid,
+            let session = self.managedSessions[sid]
+      else {
+        self.conjoinedLiftPhase = .idle
+        return
+      }
+
       let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
-      guard frontPid == self.dshPid || frontPid == self.targetPid else { return }
+      guard frontPid == self.dshPid || frontPid == session.pid else {
+        self.conjoinedLiftPhase = .idle
+        return
+      }
+
       if self.state == .suspended {
         self.state = .hostActive
       }
       if self.windowDragMode != .free {
         self.syncTargetFrame(force: true)
       }
-      self.focusTargetWindow()
+      self.focusActiveTargetWindow()
+
+      let clearWork = DispatchWorkItem { [weak self] in
+        guard let self else { return }
+        if case .awaitingTargetRefocus(let s, _) = self.conjoinedLiftPhase, s == sid {
+          self.conjoinedLiftPhase = .idle
+        }
+        self.pendingConjoinedWork = nil
+      }
+      self.pendingConjoinedWork = clearWork
+      self.axQueue.asyncAfter(deadline: .now() + .milliseconds(300), execute: clearWork)
     }
-    pendingConjoinedRaiseWork = work
-    axQueue.asyncAfter(deadline: .now() + .milliseconds(35), execute: work)
+    pendingConjoinedWork = work
+    axQueue.asyncAfter(deadline: .now() + .milliseconds(25), execute: work)
+  }
+
+  private func scheduleTargetRestoreAfterDshActivate(for sid: String) {
+    cancelConjoinedLift()
+    let work = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.pendingConjoinedWork = nil
+      guard self.activeSessionId == sid,
+            let session = self.managedSessions[sid],
+            !self.dshHidden, !self.dshMinimized,
+            !session.hidden, !session.minimized,
+            !self.differentSpace,
+            !anyMouseButtonPressed(),
+            NSWorkspace.shared.frontmostApplication?.processIdentifier == self.dshPid
+      else { return }
+      if self.state == .suspended {
+        self.state = .hostActive
+      }
+      if self.windowDragMode != .free {
+        self.syncTargetFrame(force: true)
+      }
+      self.focusActiveTargetWindow()
+    }
+    pendingConjoinedWork = work
+    axQueue.asyncAfter(deadline: .now() + .milliseconds(45), execute: work)
   }
 
   private func handleFocus(reqId: Any?, params: [String: Any]) {
@@ -1405,33 +1699,36 @@ final class ProjectionCoordinator: @unchecked Sendable {
       emitResponse(id: reqId, result: currentStatusPayload())
       return
     }
-    guard targetWindow != nil, targetAppElement != nil else {
+    guard let sid = activeSessionId, var session = managedSessions[sid] else {
       emitResponse(id: reqId, error: ["code": -32000, "message": "No active target window bound"])
       return
     }
     let activeBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-    if !force && activeBundle != kDshBundleId && activeBundle != targetBundleId {
+    if !force && activeBundle != kDshBundleId && activeBundle != session.bundleId {
       emitResponse(id: reqId, result: currentStatusPayload())
       return
     }
-    suspendReasons.remove(.panelHidden)
     if force {
-      if let pid = targetPid, let app = NSRunningApplication(processIdentifier: pid), app.isHidden {
+      if let app = NSRunningApplication(processIdentifier: session.pid), app.isHidden {
         app.unhide()
-        suspendReasons.remove(.targetHidden)
       }
-      if let targetWin = targetWindow, axBool(targetWin, kAXMinimizedAttribute as CFString) == true {
-        _ = AXUIElementSetAttributeValue(targetWin, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
-        suspendReasons.remove(.targetMinimized)
+      session.hidden = false
+      if axBool(session.window, kAXMinimizedAttribute as CFString) == true {
+        _ = AXUIElementSetAttributeValue(session.window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
       }
-      if bothWindowsOnActiveSpace() {
-        suspendReasons.remove(.differentSpace)
+      session.minimized = false
+      managedSessions[sid] = session
+      if bothWindowsOnActiveSpace(for: session) {
+        differentSpace = false
+        pendingSpaceResumeSessionId = nil
       }
-    } else if state == .suspended, !suspendReasons.isEmpty || !bothWindowsOnActiveSpace() {
+    } else if state == .suspended,
+              (dshHidden || dshMinimized || session.hidden || session.minimized || !bothWindowsOnActiveSpace(for: session))
+    {
       emitResponse(id: reqId, result: currentStatusPayload())
       return
     }
-    if !suspendReasons.isEmpty {
+    if dshHidden || dshMinimized || session.hidden || session.minimized || differentSpace {
       emitResponse(id: reqId, result: currentStatusPayload())
       return
     }
@@ -1439,20 +1736,26 @@ final class ProjectionCoordinator: @unchecked Sendable {
       state = .hostActive
     }
     syncTargetFrame(force: true)
-    focusTargetWindow()
+    focusActiveTargetWindow()
     emitResponse(id: reqId, result: currentStatusPayload())
   }
 
-  private func focusTargetWindow() {
-    guard let targetWin = targetWindow, let targetApp = targetAppElement else { return }
-    if let pid = targetPid, let app = NSRunningApplication(processIdentifier: pid), app.isHidden {
+  private func focusActiveTargetWindow() {
+    guard let sid = activeSessionId, let session = managedSessions[sid] else { return }
+    if let app = NSRunningApplication(processIdentifier: session.pid), app.isHidden {
       app.unhide()
     }
-    if axBool(targetWin, kAXMinimizedAttribute as CFString) == true {
-      _ = AXUIElementSetAttributeValue(targetWin, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+    if axBool(session.window, kAXMinimizedAttribute as CFString) == true {
+      _ = AXUIElementSetAttributeValue(session.window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
     }
-    _ = AXUIElementSetAttributeValue(targetApp, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-    _ = AXUIElementPerformAction(targetWin, kAXRaiseAction as CFString)
+    let err = AXUIElementSetAttributeValue(session.appElement, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    _ = AXUIElementPerformAction(session.window, kAXRaiseAction as CFString)
+    if err != .success {
+      let targetPid = session.pid
+      DispatchQueue.main.async {
+        NSRunningApplication(processIdentifier: targetPid)?.activate(options: [.activateIgnoringOtherApps])
+      }
+    }
     hoverDshSince = nil
     hoverCooldownUntil = .now() + .milliseconds(220)
     refreshHoverBackArming()
@@ -1464,7 +1767,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
       hoverBackArmed = true
       return
     }
-    if let tb = lastTargetBounds, tb.width > 12, tb.height > 12, tb.insetBy(dx: 4, dy: 4).contains(point) {
+    if let tb = activeSession?.lastTargetBounds, tb.width > 12, tb.height > 12, tb.insetBy(dx: 4, dy: 4).contains(point) {
       hoverBackArmed = true
       return
     }
@@ -1476,7 +1779,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
   }
 
   private func activateDshWindow() {
-    raiseDshWindowForPairing()
+    raiseDshWindowForPairing(aggressive: false)
     if state != .hostActive {
       transition(to: .hostActive)
     }
@@ -1486,7 +1789,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
   private func updatePointerMonitor() {
     guard state == .liveAttached,
           dshPid != nil,
-          targetWindow != nil,
+          activeSession != nil,
           (autoFocusOnHover || windowDragMode != .free)
     else {
       stopPointerMonitor()
@@ -1554,7 +1857,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
   private func updateDragEventTap() {
     guard windowDragMode == .lock,
           state == .liveAttached,
-          targetWindow != nil,
+          activeSession != nil,
           AXIsProcessTrusted()
     else {
       stopDragEventTap()
@@ -1650,7 +1953,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
     lastPointerLocation = point
     lastPointerSampleTime = now
 
-    if let tb = lastTargetBounds, tb.width > 12, tb.height > 12, tb.insetBy(dx: 4, dy: 4).contains(point) {
+    if let tb = activeSession?.lastTargetBounds, tb.width > 12, tb.height > 12, tb.insetBy(dx: 4, dy: 4).contains(point) {
       hoverBackArmed = true
       hoverDshSince = nil
       return
@@ -1677,7 +1980,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
       return
     }
 
-    let inTopBand = lastTargetBounds.map {
+    let inTopBand = activeSession?.lastTargetBounds.map {
       point.y < $0.minY && point.x >= $0.minX - 16 && point.x <= $0.maxX + 16
     } ?? false
     if inTopBand && vy < -220.0 {
@@ -1706,46 +2009,78 @@ final class ProjectionCoordinator: @unchecked Sendable {
     pendingSyncWork?.cancel()
     pendingSnapBackWork?.cancel()
     pendingMoveHostSettleWork?.cancel()
-    pendingConjoinedRaiseWork?.cancel()
-    pendingConjoinedRaiseWork = nil
-    pendingSpaceCheckWork?.cancel()
-    pendingSpaceCheckWork = nil
-    conjoinedRaisePending = false
-    conjoinedRaiseUntil = .now()
+    cancelConjoinedLift()
     stopDragEventTap()
-    suspendReasons.insert(.panelHidden)
-    if state != .idle && state != .detached {
-      transition(to: .suspended)
+    stopPointerMonitor()
+    activeSessionId = nil
+    lastWrittenFrame = nil
+    differentSpace = false
+    pendingSpaceResumeSessionId = nil
+    let nextState: ProjectionState = managedSessions.isEmpty ? .idle : .suspended
+    if state != nextState {
+      transition(to: nextState)
+    } else {
+      emitEvent("stateChanged", params: currentStatusPayload())
     }
     emitResponse(id: reqId, result: currentStatusPayload())
   }
 
   private func handleDetach(reqId: Any?, params: [String: Any]) {
-    if isStaleSessionParam(params) {
+    if let reqSid = params["sessionId"] as? String, !reqSid.isEmpty {
+      cleanupSessionObserver(reqSid)
+      let removed = managedSessions.removeValue(forKey: reqSid)
+      if pendingSpaceResumeSessionId == reqSid {
+        pendingSpaceResumeSessionId = nil
+        differentSpace = false
+      }
+      if reqSid == activeSessionId {
+        pendingSyncWork?.cancel()
+        pendingSnapBackWork?.cancel()
+        pendingMoveHostSettleWork?.cancel()
+        cancelConjoinedLift()
+        stopDragEventTap()
+        stopPointerMonitor()
+        activeSessionId = nil
+        lastWrittenFrame = nil
+        if managedSessions.isEmpty {
+          cancelSpaceChecks()
+          cleanupDshObserver()
+          dshWindowId = nil
+          lastFrontmostPid = nil
+        }
+        transition(to: .detached)
+      } else {
+        if managedSessions.isEmpty {
+          cancelSpaceChecks()
+          cleanupDshObserver()
+          dshWindowId = nil
+          lastFrontmostPid = nil
+        }
+        if removed != nil {
+          emitEvent("stateChanged", params: currentStatusPayload())
+        }
+      }
       emitResponse(id: reqId, result: currentStatusPayload())
       return
     }
+
     pendingSyncWork?.cancel()
     pendingSnapBackWork?.cancel()
     pendingMoveHostSettleWork?.cancel()
-    pendingConjoinedRaiseWork?.cancel()
-    pendingConjoinedRaiseWork = nil
-    pendingSpaceCheckWork?.cancel()
-    pendingSpaceCheckWork = nil
-    suspendReasons.removeAll()
-    conjoinedRaisePending = false
-    conjoinedRaiseUntil = .now()
+    cancelConjoinedLift()
+    cancelSpaceChecks()
     stopDragEventTap()
     stopPointerMonitor()
     cleanupObservers()
+    managedSessions.removeAll()
+    activeSessionId = nil
+    pendingSpaceResumeSessionId = nil
+    differentSpace = false
+    dshHidden = false
+    dshMinimized = false
     dshWindowId = nil
     lastFrontmostPid = nil
-    targetPid = nil
-    targetAppElement = nil
-    targetWindow = nil
-    targetWindowId = nil
     lastWrittenFrame = nil
-    lastTargetBounds = nil
     transition(to: .detached)
     emitResponse(id: reqId, result: currentStatusPayload())
   }
@@ -1774,17 +2109,19 @@ final class ProjectionCoordinator: @unchecked Sendable {
     dshObserver = obs
   }
 
-  private func installTargetObserver(pid: pid_t, window: AXUIElement) {
+  private func installTargetObserver(pid: pid_t, window: AXUIElement) -> AXObserver? {
     var observer: AXObserver?
-    let err = AXObserverCreate(pid, { _, _, notification, refcon in
+    let err = AXObserverCreate(pid, { _, element, notification, refcon in
       guard let refcon else { return }
       let coordinator = Unmanaged<ProjectionCoordinator>.fromOpaque(refcon).takeUnretainedValue()
       let name = notification as String
+      var elemPid: pid_t = 0
+      _ = AXUIElementGetPid(element, &elemPid)
       coordinator.axQueue.async {
-        coordinator.handleTargetAXNotification(name)
+        coordinator.handleTargetAXNotification(name, pid: elemPid, element: element)
       }
     }, &observer)
-    guard err == .success, let obs = observer else { return }
+    guard err == .success, let obs = observer else { return nil }
 
     let refcon = Unmanaged.passUnretained(self).toOpaque()
     AXObserverAddNotification(obs, window, kAXUIElementDestroyedNotification as CFString, refcon)
@@ -1794,7 +2131,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
     AXObserverAddNotification(obs, window, kAXWindowResizedNotification as CFString, refcon)
 
     CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(obs), .defaultMode)
-    targetObserver = obs
+    return obs
   }
 
   private func cleanupDshObserver() {
@@ -1804,86 +2141,146 @@ final class ProjectionCoordinator: @unchecked Sendable {
     }
   }
 
-  private func cleanupTargetObserver() {
-    if let obs = targetObserver {
+  private func cleanupSessionObserver(_ sid: String) {
+    if let obs = managedSessions[sid]?.observer {
       CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(obs), .defaultMode)
-      targetObserver = nil
+      managedSessions[sid]?.observer = nil
     }
   }
 
   private func cleanupObservers() {
     stopDragEventTap()
-    cleanupTargetObserver()
+    for sid in Array(managedSessions.keys) {
+      cleanupSessionObserver(sid)
+    }
     cleanupDshObserver()
+  }
+
+  private func sessionForElement(_ element: AXUIElement, pid: pid_t) -> ManagedSession? {
+    if let active = activeSession, (pid == 0 || active.pid == pid), CFEqual(active.window, element) {
+      return active
+    }
+    if let exact = managedSessions.values.first(where: { (pid == 0 || $0.pid == pid) && CFEqual($0.window, element) }) {
+      return exact
+    }
+    if pid != 0 {
+      if let active = activeSession, active.pid == pid {
+        return active
+      }
+      return managedSessions.values.first(where: { $0.pid == pid })
+    }
+    return nil
   }
 
   private func handleDshAXNotification(_ name: String) {
     if name == kAXWindowMiniaturizedNotification {
-      suspendReasons.insert(.dshMinimized)
-      pendingConjoinedRaiseWork?.cancel()
-      pendingConjoinedRaiseWork = nil
-      conjoinedRaisePending = false
-      if state != .suspended && hasBoundSession() {
+      dshMinimized = true
+      cancelConjoinedLift()
+      if state != .suspended && activeSessionId != nil {
         transition(to: .suspended)
       }
       return
     }
     if name == kAXWindowDeminiaturizedNotification {
-      suspendReasons.remove(.dshMinimized)
+      dshMinimized = false
       reconcileSuspensionAndResume(activatedPid: NSWorkspace.shared.frontmostApplication?.processIdentifier)
       return
     }
     if DispatchTime.now() < suppressDshEchoUntil {
       return
     }
-    if state == .liveAttached || state == .hostActive {
+    if activeSession != nil && (state == .liveAttached || state == .hostActive) {
       syncTargetFrame(force: true)
     }
   }
 
-  private func handleTargetAXNotification(_ name: String) {
+  private func handleTargetAXNotification(_ name: String, pid: pid_t, element: AXUIElement) {
+    guard var session = sessionForElement(element, pid: pid) else { return }
+    let sid = session.sessionId
+
     if name == kAXUIElementDestroyedNotification {
-      cleanupTargetObserver()
-      targetWindow = nil
-      targetWindowId = nil
-      let strictStandard = (targetBundleId == kDefaultTargetBundleId)
-      if let pid = targetPid, let appEl = targetAppElement,
-         let replacement = waitForWindow(pid: pid, appElement: appEl, strictStandardOnly: strictStandard, timeoutSeconds: 1.0)
-      {
-        bindTargetWindow(replacement, pid: pid)
-        syncTargetFrame(force: true)
+      cleanupSessionObserver(sid)
+      let strictStandard = (session.bundleId == kDefaultTargetBundleId)
+      if let replacement = waitForWindow(
+        pid: session.pid,
+        appElement: session.appElement,
+        strictStandardOnly: strictStandard,
+        timeoutSeconds: 1.0
+      ) {
+        let wid = cgWindowIdForAXWindow(replacement, pid: session.pid)
+        let obs = installTargetObserver(pid: session.pid, window: replacement)
+        session.window = replacement
+        session.windowId = wid
+        session.movable = isSettable(replacement, kAXPositionAttribute as CFString)
+        session.resizable = isSettable(replacement, kAXSizeAttribute as CFString)
+        session.minimized = false
+        session.observer = obs
+        session.lastTargetBounds = axFrame(replacement)
+        managedSessions[sid] = session
+        if sid == activeSessionId {
+          syncTargetFrame(force: true)
+        }
         return
       }
-      pendingConjoinedRaiseWork?.cancel()
-      pendingConjoinedRaiseWork = nil
-      pendingSpaceCheckWork?.cancel()
-      pendingSpaceCheckWork = nil
-      suspendReasons.removeAll()
-      conjoinedRaisePending = false
-      conjoinedRaiseUntil = .now()
-      transition(to: .detached)
-      emitEvent("targetClosed", params: ["sessionId": sessionId, "processExited": false])
+
+      managedSessions.removeValue(forKey: sid)
+      if pendingSpaceResumeSessionId == sid {
+        pendingSpaceResumeSessionId = nil
+        differentSpace = false
+      }
+      let remainingIds = Array(managedSessions.keys).sorted()
+      if sid == activeSessionId {
+        cancelConjoinedLift()
+        stopDragEventTap()
+        stopPointerMonitor()
+        activeSessionId = nil
+        lastWrittenFrame = nil
+        transition(to: .detached)
+        emitEvent("targetClosed", params: [
+          "sessionId": sid,
+          "processExited": false,
+          "managedSessionIds": remainingIds,
+        ])
+      } else {
+        emitEvent("stateChanged", params: currentStatusPayload())
+      }
       return
     }
 
     if name == kAXWindowMiniaturizedNotification {
-      suspendReasons.insert(.targetMinimized)
-      pendingConjoinedRaiseWork?.cancel()
-      pendingConjoinedRaiseWork = nil
-      conjoinedRaisePending = false
-      if state != .suspended && hasBoundSession() {
-        transition(to: .suspended)
+      managedSessions[sid]?.minimized = true
+      if sid == activeSessionId {
+        cancelConjoinedLift()
+        if state != .suspended {
+          transition(to: .suspended)
+        }
       }
       return
     }
 
     if name == kAXWindowDeminiaturizedNotification {
-      suspendReasons.remove(.targetMinimized)
-      reconcileSuspensionAndResume(activatedPid: NSWorkspace.shared.frontmostApplication?.processIdentifier)
+      managedSessions[sid]?.minimized = false
+      let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+      if let updated = managedSessions[sid],
+         !dshHidden, !dshMinimized, !updated.hidden,
+         frontPid == updated.pid
+      {
+        if activeSessionId != sid {
+          activeSessionId = sid
+          lastWrittenFrame = nil
+          emitEvent("activateSession", params: ["sessionId": sid])
+          emitEvent("stateChanged", params: currentStatusPayload())
+        }
+        beginConjoinedLift(for: sid)
+        return
+      }
+      if sid == activeSessionId {
+        reconcileSuspensionAndResume(activatedPid: frontPid)
+      }
       return
     }
 
-    if DispatchTime.now() < suppressEchoUntil {
+    if sid != activeSessionId || state != .liveAttached || DispatchTime.now() < suppressEchoUntil {
       return
     }
     handleTargetGeometryDrift()
@@ -1892,12 +2289,13 @@ final class ProjectionCoordinator: @unchecked Sendable {
   private func handleTargetGeometryDrift() {
     guard state == .liveAttached,
           DispatchTime.now() >= suppressEchoUntil,
+          let sid = activeSessionId,
+          let session = managedSessions[sid],
           let last = lastWrittenFrame,
-          let targetWin = targetWindow,
-          let current = axFrame(targetWin)
+          let current = axFrame(session.window)
     else { return }
 
-    lastTargetBounds = current
+    managedSessions[sid]?.lastTargetBounds = current
 
     let dx = abs(current.origin.x - last.origin.x)
     let dy = abs(current.origin.y - last.origin.y)
@@ -1965,7 +2363,9 @@ final class ProjectionCoordinator: @unchecked Sendable {
     suppressDshEchoUntil = .now() + .milliseconds(160)
     setAXPoint(dshWin, CGPoint(x: desiredDshX, y: desiredDshY))
     lastWrittenFrame = current
-    lastTargetBounds = current
+    if let sid = activeSessionId {
+      managedSessions[sid]?.lastTargetBounds = current
+    }
 
     scheduleMoveHostSettle(delayMs: 140)
   }
@@ -1999,80 +2399,137 @@ final class ProjectionCoordinator: @unchecked Sendable {
   }
 
   private func handleApplicationHidden(pid: pid_t) {
-    guard hasBoundSession() else { return }
+    guard !managedSessions.isEmpty else { return }
     if pid == dshPid {
-      suspendReasons.insert(.dshHidden)
-    } else if pid == targetPid {
-      suspendReasons.insert(.targetHidden)
-    } else {
-      return
-    }
-    pendingConjoinedRaiseWork?.cancel()
-    pendingConjoinedRaiseWork = nil
-    conjoinedRaisePending = false
-    if state != .suspended {
-      transition(to: .suspended)
-    }
-  }
-
-  private func handleApplicationUnhidden(pid: pid_t) {
-    guard hasBoundSession() else { return }
-    if pid == dshPid {
-      suspendReasons.remove(.dshHidden)
-    } else if pid == targetPid {
-      suspendReasons.remove(.targetHidden)
-    } else {
-      return
-    }
-    reconcileSuspensionAndResume(activatedPid: NSWorkspace.shared.frontmostApplication?.processIdentifier)
-  }
-
-  private func handleActiveSpaceChanged() {
-    guard hasBoundSession() else { return }
-    checkSpacePresence()
-    pendingSpaceCheckWork?.cancel()
-    let work = DispatchWorkItem { [weak self] in
-      guard let self else { return }
-      self.pendingSpaceCheckWork = nil
-      self.checkSpacePresence()
-    }
-    pendingSpaceCheckWork = work
-    axQueue.asyncAfter(deadline: .now() + .milliseconds(260), execute: work)
-  }
-
-  private func checkSpacePresence() {
-    guard hasBoundSession() else { return }
-    if suspendReasons.contains(.dshHidden)
-      || suspendReasons.contains(.targetHidden)
-      || suspendReasons.contains(.dshMinimized)
-      || suspendReasons.contains(.targetMinimized)
-    {
-      return
-    }
-    if bothWindowsOnActiveSpace() {
-      if suspendReasons.remove(.differentSpace) != nil {
-        reconcileSuspensionAndResume(activatedPid: NSWorkspace.shared.frontmostApplication?.processIdentifier)
+      dshHidden = true
+      cancelConjoinedLift()
+      if state != .suspended && activeSessionId != nil {
+        transition(to: .suspended)
       }
-    } else {
-      suspendReasons.insert(.differentSpace)
-      pendingConjoinedRaiseWork?.cancel()
-      pendingConjoinedRaiseWork = nil
-      conjoinedRaisePending = false
+      return
+    }
+    var affectedActive = false
+    for sid in Array(managedSessions.keys) where managedSessions[sid]?.pid == pid {
+      managedSessions[sid]?.hidden = true
+      if sid == activeSessionId {
+        affectedActive = true
+      }
+    }
+    if affectedActive {
+      cancelConjoinedLift()
       if state != .suspended {
         transition(to: .suspended)
       }
     }
   }
 
-  private func reconcileSuspensionAndResume(activatedPid: pid_t?) {
-    guard hasBoundSession(), suspendReasons.isEmpty, state == .suspended else { return }
-    if !bothWindowsOnActiveSpace() {
-      suspendReasons.insert(.differentSpace)
+  private func handleApplicationUnhidden(pid: pid_t) {
+    guard !managedSessions.isEmpty else { return }
+    let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    if pid == dshPid {
+      dshHidden = false
+      reconcileSuspensionAndResume(activatedPid: frontPid)
       return
     }
-    if activatedPid == targetPid {
-      if !isDshDirectlyBehindTarget() {
-        scheduleConjoinedLiftFromTarget()
+    var matchedSids: [String] = []
+    for sid in Array(managedSessions.keys) where managedSessions[sid]?.pid == pid {
+      managedSessions[sid]?.hidden = false
+      matchedSids.append(sid)
+    }
+    guard !matchedSids.isEmpty else { return }
+
+    if frontPid == pid,
+       let targetSid = (activeSessionId.flatMap { matchedSids.contains($0) ? $0 : nil }) ?? matchedSids.first,
+       let session = managedSessions[targetSid],
+       !dshHidden, !dshMinimized, !session.minimized
+    {
+      if activeSessionId != targetSid {
+        activeSessionId = targetSid
+        lastWrittenFrame = nil
+        emitEvent("activateSession", params: ["sessionId": targetSid])
+        emitEvent("stateChanged", params: currentStatusPayload())
+      }
+      beginConjoinedLift(for: targetSid)
+      return
+    }
+
+    if let sid = activeSessionId, matchedSids.contains(sid) {
+      reconcileSuspensionAndResume(activatedPid: frontPid)
+    }
+  }
+
+  private func handleActiveSpaceChanged() {
+    guard !managedSessions.isEmpty else { return }
+    checkSpacePresence()
+    scheduleSpaceChecks()
+  }
+
+  private func checkSpacePresence() {
+    guard !managedSessions.isEmpty else { return }
+    guard let session = pendingSpaceResumeSessionId.flatMap({ managedSessions[$0] }) ?? activeSession else {
+      return
+    }
+    if dshHidden || dshMinimized || session.hidden || session.minimized {
+      return
+    }
+
+    if bothWindowsOnActiveSpace(for: session) {
+      cancelSpaceChecks()
+      if differentSpace {
+        differentSpace = false
+        let resumeSid = pendingSpaceResumeSessionId
+        pendingSpaceResumeSessionId = nil
+        let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        if frontPid == session.pid {
+          if activeSessionId != session.sessionId {
+            activeSessionId = session.sessionId
+            lastWrittenFrame = nil
+            emitEvent("activateSession", params: ["sessionId": session.sessionId])
+            emitEvent("stateChanged", params: currentStatusPayload())
+          }
+          beginConjoinedLift(for: session.sessionId)
+        } else if frontPid == dshPid, activeSessionId == session.sessionId {
+          if shouldAutoRestoreTargetOnDshActivate() {
+            scheduleTargetRestoreAfterDshActivate(for: session.sessionId)
+          } else {
+            state = .hostActive
+            if windowDragMode != .free {
+              syncTargetFrame(force: true)
+            }
+            transition(to: .hostActive)
+            schedulePreviewCapture(immediate: true)
+          }
+        } else if resumeSid == nil && activeSessionId != nil {
+          transition(to: .hostActive)
+        }
+      }
+    } else {
+      differentSpace = true
+      cancelConjoinedLift()
+      if state != .suspended && activeSessionId != nil {
+        transition(to: .suspended)
+      }
+    }
+  }
+
+  private func reconcileSuspensionAndResume(activatedPid: pid_t?) {
+    guard let sid = activeSessionId,
+          let session = managedSessions[sid],
+          !dshHidden, !dshMinimized,
+          !session.hidden, !session.minimized,
+          state == .suspended
+    else { return }
+    if !bothWindowsOnActiveSpace(for: session) {
+      differentSpace = true
+      pendingSpaceResumeSessionId = sid
+      return
+    }
+    differentSpace = false
+    pendingSpaceResumeSessionId = nil
+
+    if activatedPid == session.pid {
+      if !isDshDirectlyBehindTarget(for: session) {
+        beginConjoinedLift(for: sid)
       } else {
         state = .hostActive
         if windowDragMode != .free {
@@ -2082,12 +2539,16 @@ final class ProjectionCoordinator: @unchecked Sendable {
         transition(to: .liveAttached)
       }
     } else if activatedPid == dshPid {
-      state = .hostActive
-      if windowDragMode != .free {
-        syncTargetFrame(force: true)
+      if shouldAutoRestoreTargetOnDshActivate() {
+        scheduleTargetRestoreAfterDshActivate(for: sid)
+      } else {
+        state = .hostActive
+        if windowDragMode != .free {
+          syncTargetFrame(force: true)
+        }
+        transition(to: .hostActive)
+        schedulePreviewCapture(immediate: true)
       }
-      transition(to: .hostActive)
-      schedulePreviewCapture(immediate: true)
     } else {
       transition(to: .hostActive)
     }
@@ -2096,19 +2557,41 @@ final class ProjectionCoordinator: @unchecked Sendable {
   private func handleApplicationActivated(pid: pid_t) {
     let previousPid = lastFrontmostPid
     lastFrontmostPid = pid
-    guard hasBoundSession() else { return }
+    guard !managedSessions.isEmpty, ensureDshWindowBound(hintPid: dshPid) else { return }
 
-    if pid == dshPid && DispatchTime.now() < conjoinedRaiseUntil {
-      conjoinedRaisePending = false
-      conjoinedRaiseUntil = .now()
+    // Two-phase handshake notifications must be checked before normal activation routing.
+    if pid == dshPid,
+       case .awaitingDshActivation(let sid, _, let deadline) = conjoinedLiftPhase,
+       DispatchTime.now() <= deadline,
+       sid == activeSessionId
+    {
+      completeConjoinedLiftToTarget(sessionId: sid)
       return
     }
 
-    if pid != dshPid && pid != targetPid {
-      pendingConjoinedRaiseWork?.cancel()
-      pendingConjoinedRaiseWork = nil
-      conjoinedRaisePending = false
-      conjoinedRaiseUntil = .now()
+    if case .awaitingTargetRefocus(let sid, let deadline) = conjoinedLiftPhase,
+       DispatchTime.now() <= deadline,
+       let session = managedSessions[sid],
+       pid == session.pid
+    {
+      cancelConjoinedLift()
+      refreshHoverBackArming()
+      if state != .liveAttached {
+        transition(to: .liveAttached)
+      }
+      return
+    }
+
+    var matchedSession: ManagedSession?
+    if let active = activeSession, active.pid == pid, axFrame(active.window) != nil {
+      matchedSession = active
+    } else {
+      matchedSession = managedSessions.values.first { $0.pid == pid && axFrame($0.window) != nil }
+    }
+
+    if pid != dshPid && matchedSession == nil {
+      cancelConjoinedLift()
+      pendingSpaceResumeSessionId = nil
       if state == .liveAttached {
         transition(to: .hostActive)
         schedulePreviewCapture(immediate: false)
@@ -2116,51 +2599,51 @@ final class ProjectionCoordinator: @unchecked Sendable {
       return
     }
 
-    if pid == dshPid, !(NSRunningApplication(processIdentifier: pid)?.isHidden ?? false) {
-      suspendReasons.remove(.dshHidden)
-    } else if pid == targetPid, !(NSRunningApplication(processIdentifier: pid)?.isHidden ?? false) {
-      suspendReasons.remove(.targetHidden)
-    }
-
-    if suspendReasons.contains(.differentSpace) && bothWindowsOnActiveSpace() {
-      suspendReasons.remove(.differentSpace)
-    }
-    if !suspendReasons.isEmpty {
-      pendingConjoinedRaiseWork?.cancel()
-      pendingConjoinedRaiseWork = nil
-      conjoinedRaisePending = false
-      if state != .suspended {
-        transition(to: .suspended)
+    if var session = matchedSession {
+      let sid = session.sessionId
+      if !(NSRunningApplication(processIdentifier: pid)?.isHidden ?? false) {
+        session.hidden = false
       }
-      return
-    }
-
-    if !bothWindowsOnActiveSpace() {
-      suspendReasons.insert(.differentSpace)
-      pendingConjoinedRaiseWork?.cancel()
-      pendingConjoinedRaiseWork = nil
-      conjoinedRaisePending = false
-      if state != .suspended {
-        transition(to: .suspended)
+      if axBool(session.window, kAXMinimizedAttribute as CFString) != true {
+        session.minimized = false
       }
-      pendingSpaceCheckWork?.cancel()
-      let work = DispatchWorkItem { [weak self] in
-        guard let self else { return }
-        self.pendingSpaceCheckWork = nil
-        self.checkSpacePresence()
+      managedSessions[sid] = session
+      if let dshPid {
+        dshHidden = (NSRunningApplication(processIdentifier: dshPid)?.isHidden ?? false)
       }
-      pendingSpaceCheckWork = work
-      axQueue.asyncAfter(deadline: .now() + .milliseconds(260), execute: work)
-      return
-    }
 
-    let cameFromExternal = (previousPid != nil && previousPid != dshPid && previousPid != targetPid)
+      if dshHidden || dshMinimized || session.hidden || session.minimized {
+        cancelConjoinedLift()
+        if sid == activeSessionId && state != .suspended {
+          transition(to: .suspended)
+        }
+        return
+      }
 
-    if pid == targetPid {
-      pendingConjoinedRaiseWork?.cancel()
-      pendingConjoinedRaiseWork = nil
-      if cameFromExternal || !isDshDirectlyBehindTarget() {
-        scheduleConjoinedLiftFromTarget()
+      if activeSessionId != sid {
+        activeSessionId = sid
+        lastWrittenFrame = nil
+        emitEvent("activateSession", params: ["sessionId": sid])
+        emitEvent("stateChanged", params: currentStatusPayload())
+      }
+
+      if !bothWindowsOnActiveSpace(for: session) {
+        differentSpace = true
+        pendingSpaceResumeSessionId = sid
+        cancelConjoinedLift()
+        if state != .suspended {
+          transition(to: .suspended)
+        }
+        scheduleSpaceChecks()
+        return
+      }
+
+      differentSpace = false
+      pendingSpaceResumeSessionId = nil
+      let cameFromExternal = (previousPid != nil && previousPid != dshPid && previousPid != session.pid)
+
+      if cameFromExternal || !isDshDirectlyBehindTarget(for: session) {
+        beginConjoinedLift(for: sid)
       } else {
         if state == .suspended {
           state = .hostActive
@@ -2177,27 +2660,42 @@ final class ProjectionCoordinator: @unchecked Sendable {
     }
 
     // pid == dshPid
-    pendingConjoinedRaiseWork?.cancel()
-    pendingConjoinedRaiseWork = nil
+    cancelConjoinedLift()
+    if !(NSRunningApplication(processIdentifier: pid)?.isHidden ?? false) {
+      dshHidden = false
+    }
+    if dshHidden || dshMinimized {
+      if activeSessionId != nil && state != .suspended {
+        transition(to: .suspended)
+      }
+      return
+    }
+    guard let session = activeSession else { return }
+    if session.hidden || session.minimized {
+      if state != .suspended {
+        transition(to: .suspended)
+      }
+      return
+    }
+    if !bothWindowsOnActiveSpace(for: session) {
+      differentSpace = true
+      pendingSpaceResumeSessionId = session.sessionId
+      if state != .suspended {
+        transition(to: .suspended)
+      }
+      scheduleSpaceChecks()
+      return
+    }
+
+    differentSpace = false
+    pendingSpaceResumeSessionId = nil
+    let cameFromExternal = (previousPid != nil && previousPid != dshPid && previousPid != session.pid)
+
     if cameFromExternal && shouldAutoRestoreTargetOnDshActivate() {
       if state != .hostActive {
         transition(to: .hostActive)
       }
-      let work = DispatchWorkItem { [weak self] in
-        guard let self else { return }
-        self.pendingConjoinedRaiseWork = nil
-        guard self.hasBoundSession(),
-              self.suspendReasons.isEmpty,
-              !anyMouseButtonPressed(),
-              NSWorkspace.shared.frontmostApplication?.processIdentifier == self.dshPid
-        else { return }
-        if self.windowDragMode != .free {
-          self.syncTargetFrame(force: true)
-        }
-        self.focusTargetWindow()
-      }
-      pendingConjoinedRaiseWork = work
-      axQueue.asyncAfter(deadline: .now() + .milliseconds(35), execute: work)
+      scheduleTargetRestoreAfterDshActivate(for: session.sessionId)
     } else {
       if state != .hostActive {
         transition(to: .hostActive)
@@ -2207,21 +2705,37 @@ final class ProjectionCoordinator: @unchecked Sendable {
   }
 
   private func handleApplicationTerminated(pid: pid_t) {
-    if pid == targetPid {
-      pendingConjoinedRaiseWork?.cancel()
-      pendingConjoinedRaiseWork = nil
-      pendingSpaceCheckWork?.cancel()
-      pendingSpaceCheckWork = nil
-      suspendReasons.removeAll()
-      conjoinedRaisePending = false
-      conjoinedRaiseUntil = .now()
-      cleanupTargetObserver()
-      targetPid = nil
-      targetAppElement = nil
-      targetWindow = nil
-      targetWindowId = nil
+    let matchingSids = managedSessions.values.filter { $0.pid == pid }.map { $0.sessionId }
+    guard !matchingSids.isEmpty else { return }
+
+    var removedActiveSid: String?
+    for sid in matchingSids {
+      cleanupSessionObserver(sid)
+      managedSessions.removeValue(forKey: sid)
+      if pendingSpaceResumeSessionId == sid {
+        pendingSpaceResumeSessionId = nil
+        differentSpace = false
+      }
+      if sid == activeSessionId {
+        removedActiveSid = sid
+      }
+    }
+
+    let remainingIds = Array(managedSessions.keys).sorted()
+    if let closedActiveSid = removedActiveSid {
+      cancelConjoinedLift()
+      stopDragEventTap()
+      stopPointerMonitor()
+      activeSessionId = nil
+      lastWrittenFrame = nil
       transition(to: .detached)
-      emitEvent("targetClosed", params: ["sessionId": sessionId, "processExited": true])
+      emitEvent("targetClosed", params: [
+        "sessionId": closedActiveSid,
+        "processExited": true,
+        "managedSessionIds": remainingIds,
+      ])
+    } else {
+      emitEvent("stateChanged", params: currentStatusPayload())
     }
   }
 
@@ -2230,7 +2744,8 @@ final class ProjectionCoordinator: @unchecked Sendable {
   private func schedulePreviewCapture(immediate: Bool) {
     guard previewEnabled,
           CGPreflightScreenCaptureAccess(),
-          let wid = targetWindowId,
+          let session = activeSession,
+          let wid = session.windowId,
           wid != 0,
           !previewInFlight
     else { return }
@@ -2244,7 +2759,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
     lastPreviewAt = Date()
     let maxWidth = max(320, min(1440, Int((latestSlotRect?.width ?? 800) * 1.5)))
     let maxHeight = max(240, min(1080, Int((latestSlotRect?.height ?? 600) * 1.5)))
-    let currentSessionId = sessionId
+    let currentSessionId = session.sessionId
 
     Task { [weak self] in
       defer {
@@ -2293,7 +2808,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
     updateDragEventTap()
     updatePointerMonitor()
     emitEvent("error", params: [
-      "sessionId": sessionId,
+      "sessionId": activeSessionId ?? "",
       "code": code,
       "message": message,
     ])
