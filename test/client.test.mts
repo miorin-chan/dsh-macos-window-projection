@@ -31,6 +31,7 @@ let registration: {
         registerActiveActions(actions: { sessionId: string; appName: string; realign: () => Promise<void>; popOut: () => Promise<void> }): () => void
         dispose(): void
       }
+      canReleasePanel: (snapshot: unknown, sessionId: string) => boolean
       statusToneForPanel: (snapshot: unknown, sessionId: string, active: boolean) => string | null
     }
   }
@@ -48,6 +49,7 @@ await import('../client.js')
 assert.equal(registration!.id, '@miorin/dsh-macos-window-projection')
 const plugin = registration!.factory((id) => {
   if (id === 'react/jsx-runtime') return { jsx: () => null, jsxs: () => null, Fragment: Symbol('Fragment') }
+  if (id === 'react-dom') return { createPortal: (node: unknown) => node }
   if (id === 'react') {
     return {
       createElement: () => null,
@@ -67,6 +69,7 @@ const plugin = registration!.factory((id) => {
       SegmentedControl: () => null,
       Switch: () => null,
       Tag: () => null,
+      Tooltip: ({ children }: { children?: unknown }) => children ?? null,
       IconCheckOutlineRegular: () => null,
       IconPlusOutlineRegular: () => null,
       IconRefreshOutlineRegular: () => null,
@@ -194,7 +197,13 @@ test('registers detail settings, dynamic per-app sidebar launchers, handles remo
 
   // 8-locale dictionary registered
   assert.ok(locales.has('dsh-macos-window-projection'))
-  assert.equal(Object.keys(locales.get('dsh-macos-window-projection')!).length, 8)
+  const registeredLocales = locales.get('dsh-macos-window-projection')!
+  assert.equal(Object.keys(registeredLocales).length, 8)
+  for (const [code, dict] of Object.entries(registeredLocales)) {
+    assert.ok(typeof dict.actionRelease === 'string' && dict.actionRelease.length > 0, `${code} missing actionRelease`)
+    assert.ok(typeof dict.actionReleaseTooltip === 'string' && dict.actionReleaseTooltip.length > 0, `${code} missing actionReleaseTooltip`)
+    assert.ok(typeof dict.hintSuspendedApp === 'string' && dict.hintSuspendedApp.length > 0, `${code} missing hintSuspendedApp`)
+  }
 
   // Plugin Detail settings and sidebar More menu actions registered
   const configEntries = slots.get('plugins.bundle.config') ?? []
@@ -355,6 +364,18 @@ test('runtime store manages active actions safely and maps sidebar status tones'
   assert.equal(plugin.__test.statusToneForPanel({ ...baseSnap, state: 'suspended' }, 'external-app:com.apple.finder', true), 'warn')
   assert.equal(plugin.__test.statusToneForPanel({ ...baseSnap, state: 'error' }, 'external-app:com.apple.finder', true), 'error')
   assert.equal(plugin.__test.statusToneForPanel({ ...baseSnap, state: 'detached', session: null }, 'external-app:com.apple.finder', true), null)
+
+  assert.equal(plugin.__test.canReleasePanel(null, 'external-app:com.apple.finder'), false)
+  assert.equal(plugin.__test.canReleasePanel({ ...baseSnap, supported: false }, 'external-app:com.apple.finder'), false)
+  assert.equal(plugin.__test.canReleasePanel(baseSnap, 'external-app:com.apple.calculator'), false)
+  assert.equal(plugin.__test.canReleasePanel(baseSnap, 'external-app:com.apple.finder'), true)
+  assert.equal(plugin.__test.canReleasePanel({ ...baseSnap, state: 'attaching' }, 'external-app:com.apple.finder'), true)
+  assert.equal(plugin.__test.canReleasePanel({ ...baseSnap, state: 'hostActive' }, 'external-app:com.apple.finder'), true)
+  assert.equal(plugin.__test.canReleasePanel({ ...baseSnap, state: 'suspended' }, 'external-app:com.apple.finder'), true)
+  assert.equal(plugin.__test.canReleasePanel({ ...baseSnap, state: 'idle' }, 'external-app:com.apple.finder'), false)
+  assert.equal(plugin.__test.canReleasePanel({ ...baseSnap, state: 'detached' }, 'external-app:com.apple.finder'), false)
+  assert.equal(plugin.__test.canReleasePanel({ ...baseSnap, state: 'error' }, 'external-app:com.apple.finder'), false)
+  assert.equal(plugin.__test.canReleasePanel({ ...baseSnap, state: 'detached', session: null }, 'external-app:com.apple.finder'), false)
 
   let notifications = 0
   runtime.subscribe(() => {

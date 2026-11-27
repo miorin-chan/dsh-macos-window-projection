@@ -1,22 +1,45 @@
 /**
  * Sidebar navigation glyph for one configured macOS external app launcher,
- * overlaid with the live projection status indicator when the panel is active.
+ * overlaid with the live projection status indicator when the panel is active
+ * and an inline Release button inside expanded sidebar rows when associated.
  */
 
-import { useSyncExternalStore } from 'react'
-import type { ReactNode } from 'react'
-import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
+import type { WindowProjectionApi } from './api.js'
+import type { ExternalAppLocaleKey } from './locales.js'
 import {
+  canReleasePanel,
   statusToneForPanel,
   type PanelStatusTone,
   type ProjectionRuntimeStore,
 } from './runtime-store.js'
 
-export type ExternalAppPanelIconProps = PropsRuntime<'sidebar.panellist'> & {
-  readonly iconDataUrl?: string
-  readonly sessionId: string
-  readonly runtimeStore: ProjectionRuntimeStore
+export type ExternalAppPanelIconProps =
+  PropsRuntime<'sidebar.panellist'>
+  & PropsLocale<'dsh-macos-window-projection'>
+  & {
+    readonly appName: string
+    readonly iconDataUrl?: string
+    readonly sessionId: string
+    readonly runtimeStore: ProjectionRuntimeStore
+    readonly api: WindowProjectionApi
+  }
+
+interface ReleasePortalTarget {
+  readonly container: HTMLElement
+  readonly hasUnpin: boolean
+}
+
+function isDarwinClient(): boolean {
+  if (typeof document === 'undefined') return false
+  const explicit = document.documentElement.dataset.platform
+  if (explicit !== undefined) return explicit === 'darwin'
+  return typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform)
 }
 
 function dotColorForTone(tone: PanelStatusTone): string | null {
@@ -39,95 +62,177 @@ function dotColorForTone(tone: PanelStatusTone): string | null {
 export function ExternalAppPanelIcon({
   size,
   active,
+  appName,
   iconDataUrl,
   sessionId,
   runtimeStore,
+  api,
+  t,
 }: ExternalAppPanelIconProps): ReactNode {
   const snapshot = useSyncExternalStore(
     runtimeStore.subscribe,
     runtimeStore.getSnapshot,
     runtimeStore.getSnapshot,
   )
+  const anchorRef = useRef<HTMLSpanElement | null>(null)
+  const [portalTarget, setPortalTarget] = useState<ReleasePortalTarget | null>(null)
+  const [releasing, setReleasing] = useState(false)
+
   const tone = statusToneForPanel(snapshot, sessionId, active)
   const dotColor = dotColorForTone(tone)
   const dotSize = size >= 20 ? 7 : 6
+  const canRelease = canReleasePanel(snapshot, sessionId)
+
+  useEffect(() => {
+    if (!isDarwinClient()) return
+    runtimeStore.ensureSubscribed(api)
+  }, [api, runtimeStore])
+
+  useEffect(() => {
+    if (!canRelease || size > 16) {
+      setPortalTarget(null)
+      return
+    }
+    const anchor = anchorRef.current
+    if (!anchor || anchor.closest('[role="menu"]') !== null) {
+      setPortalTarget(null)
+      return
+    }
+    const rowButton = anchor.closest('button')
+    if (!rowButton || rowButton.closest('nav') === null) {
+      setPortalTarget(null)
+      return
+    }
+    const rowContainer = rowButton.parentElement
+    if (!(rowContainer instanceof HTMLElement)) {
+      setPortalTarget(null)
+      return
+    }
+    const hasUnpin = Array.from(rowContainer.children).some(
+      (child) => child !== rowButton && !child.classList.contains('dsh-wp-release-btn'),
+    )
+    setPortalTarget({ container: rowContainer, hasUnpin })
+  }, [canRelease, size])
+
+  const handleRelease = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    event.preventDefault()
+    event.stopPropagation()
+    if (releasing) return
+    setReleasing(true)
+    const activeActions = runtimeStore.getActiveActions()
+    const work = activeActions?.sessionId === sessionId
+      ? activeActions.popOut()
+      : api.detach({ popOut: true, sessionId }).then((next) => {
+          runtimeStore.publish(next)
+        })
+    void work.catch(() => {}).finally(() => {
+      setReleasing(false)
+    })
+  }
+
+  const releaseLabel = t('actionRelease')
+  const releaseTooltip = t('actionReleaseTooltip', { name: appName })
 
   return (
-    <span
-      style={{
-        position: 'relative',
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        width: size,
-        height: size,
-        flexShrink: 0,
-      }}
-    >
-      {iconDataUrl !== undefined ? (
-        <img
-          src={iconDataUrl}
-          width={size}
-          height={size}
-          alt=""
-          draggable={false}
-          style={{
-            display: 'block',
-            width: size,
-            height: size,
-            objectFit: 'contain',
-            borderRadius: 3,
-          }}
-        />
-      ) : (
-        <svg
-          width={size}
-          height={size}
-          viewBox="0 0 20 20"
-          fill="none"
-          xmlns="http://www.w3.org/2000/svg"
-          aria-hidden="true"
+    <>
+      <span
+        ref={anchorRef}
+        style={{
+          position: 'relative',
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          width: size,
+          height: size,
+          flexShrink: 0,
+        }}
+      >
+        {iconDataUrl !== undefined ? (
+          <img
+            src={iconDataUrl}
+            width={size}
+            height={size}
+            alt=""
+            draggable={false}
+            style={{
+              display: 'block',
+              width: size,
+              height: size,
+              objectFit: 'contain',
+              borderRadius: 3,
+            }}
+          />
+        ) : (
+          <svg
+            width={size}
+            height={size}
+            viewBox="0 0 20 20"
+            fill="none"
+            xmlns="http://www.w3.org/2000/svg"
+            aria-hidden="true"
+          >
+            <rect
+              x="2.75"
+              y="3.75"
+              width="14.5"
+              height="12.5"
+              rx="2.6"
+              stroke="currentColor"
+              strokeWidth="1.5"
+            />
+            <path
+              d="M3 7.25H17"
+              stroke="currentColor"
+              strokeWidth="1.35"
+            />
+            <path
+              d="M8.75 13.25L13.25 9.25M13.25 9.25H9.75M13.25 9.25V12.5"
+              stroke="currentColor"
+              strokeWidth="1.45"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        )}
+        {dotColor !== null && tone !== null && (
+          <span
+            data-dsh-wp-status-dot={tone}
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              right: -1,
+              bottom: -1,
+              width: dotSize,
+              height: dotSize,
+              borderRadius: '999px',
+              background: dotColor,
+              boxShadow: '0 0 0 1.5px var(--dsw-alias-bg-sidebar, var(--dsw-alias-bg-base))',
+              pointerEvents: 'none',
+            }}
+          />
+        )}
+      </span>
+      {canRelease && portalTarget !== null && createPortal(
+        <Tooltip
+          label={releaseTooltip}
+          side="bottom"
+          align="end"
+          delayMs={400}
+          portal
         >
-          <rect
-            x="2.75"
-            y="3.75"
-            width="14.5"
-            height="12.5"
-            rx="2.6"
-            stroke="currentColor"
-            strokeWidth="1.5"
-          />
-          <path
-            d="M3 7.25H17"
-            stroke="currentColor"
-            strokeWidth="1.35"
-          />
-          <path
-            d="M8.75 13.25L13.25 9.25M13.25 9.25H9.75M13.25 9.25V12.5"
-            stroke="currentColor"
-            strokeWidth="1.45"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
+          <button
+            type="button"
+            className="dsh-wp-release-btn"
+            data-has-unpin={portalTarget.hasUnpin ? 'true' : 'false'}
+            aria-label={releaseTooltip}
+            disabled={releasing}
+            onClick={handleRelease}
+          >
+            {releaseLabel}
+          </button>
+        </Tooltip>,
+        portalTarget.container,
       )}
-      {dotColor !== null && tone !== null && (
-        <span
-          data-dsh-wp-status-dot={tone}
-          aria-hidden="true"
-          style={{
-            position: 'absolute',
-            right: -1,
-            bottom: -1,
-            width: dotSize,
-            height: dotSize,
-            borderRadius: '999px',
-            background: dotColor,
-            boxShadow: '0 0 0 1.5px var(--dsw-alias-bg-sidebar, var(--dsw-alias-bg-base))',
-            pointerEvents: 'none',
-          }}
-        />
-      )}
-    </span>
+    </>
   )
 }

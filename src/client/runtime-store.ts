@@ -52,6 +52,19 @@ export function statusToneForPanel(
   }
 }
 
+/** Return true while the external app session holds an active or paused window association. */
+export function canReleasePanel(
+  snapshot: ProjectionSnapshot | null,
+  sessionId: string,
+): boolean {
+  if (snapshot === null || !snapshot.supported) return false
+  if (snapshot.session === null || snapshot.session.sessionId !== sessionId) return false
+  return snapshot.state === 'attaching'
+    || snapshot.state === 'liveAttached'
+    || snapshot.state === 'hostActive'
+    || snapshot.state === 'suspended'
+}
+
 export function createProjectionRuntimeStore(): ProjectionRuntimeStore {
   let snapshot: ProjectionSnapshot | null = null
   let activeActions: ActivePanelActions | null = null

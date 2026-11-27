@@ -27,10 +27,70 @@ import {
   PREFERENCES_STORAGE_KEY,
 } from './preferences.js'
 import {
+  canReleasePanel,
   createProjectionRuntimeStore,
   statusToneForPanel,
 } from './runtime-store.js'
 import { SidebarPanelActions } from './SidebarPanelActions.js'
+
+const SIDEBAR_RELEASE_STYLES = `
+.dsh-wp-release-btn {
+  position: absolute;
+  right: 28px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 5px;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+.dsh-wp-release-btn[data-has-unpin='false'] {
+  right: 6px;
+}
+
+.dsh-wp-release-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+@media (hover: hover) {
+  .dsh-wp-release-btn:not(:disabled):hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+    border-color: var(--dsw-alias-border-l3);
+  }
+}
+
+.dsh-wp-release-btn:not(:disabled):active {
+  background: var(--dsw-alias-interactive-bg-active);
+}
+
+.dsh-wp-release-btn:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -1px;
+}
+
+div:has(> .dsh-wp-release-btn[data-has-unpin='true']) > button:first-child {
+  padding-right: 84px;
+}
+
+div:has(> .dsh-wp-release-btn[data-has-unpin='false']) > button:first-child {
+  padding-right: 62px;
+}
+`
 
 export const NS = 'dsh-macos-window-projection'
 export const BUNDLE_ID = '@miorin/dsh-macos-window-projection'
@@ -92,6 +152,17 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
   ctx.effect(() => () => {
     runtimeStore.dispose()
   }, `${NS}: runtime store`)
+  if (typeof document !== 'undefined' && document.head) {
+    ctx.effect(() => {
+      const style = document.createElement('style')
+      style.dataset.dshWpSidebarStyles = 'true'
+      style.textContent = SIDEBAR_RELEASE_STYLES
+      document.head.appendChild(style)
+      return () => {
+        style.remove()
+      }
+    }, `${NS}: sidebar styles`)
+  }
   const t = ctx.locale.bind(NS)
 
   ctx.effect(
@@ -153,12 +224,15 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
         order,
         label: () => t('openApp', { name: app.displayName }),
         locale: NS,
-      }, (props: PropsRuntime<'sidebar.panellist'>) =>
+      }, (props: PropsRuntime<'sidebar.panellist'> & PropsLocale<typeof NS>) =>
         createElement(ExternalAppPanelIcon, {
           ...props,
           sessionId: panelId,
+          appName: app.displayName,
           iconDataUrl: app.iconDataUrl,
           runtimeStore,
+          api,
+          t: props.t ?? t,
         })))
 
       return {
@@ -251,5 +325,6 @@ export const __test = {
   PREFERENCES_STORAGE_KEY,
   createPreferencesStore,
   createProjectionRuntimeStore,
+  canReleasePanel,
   statusToneForPanel,
 }

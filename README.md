@@ -28,21 +28,30 @@ Disable it in **Plugins** to unload and detach cleanly.
   and optional **Screen Recording** permissions, toggle hover-to-focus and background preview,
   choose child-window drag behavior (**Locked** / **Free move** / **Drag DSH**),
   and add macOS apps by Spotlight name (for example `Finder`, `访达`, `Calculator`, `计算器`, `Cursor`, `WeChat`).
-- Each configured app appears as **Open <App>** directly below **Plugins** in the top-left sidebar
-  with its macOS icon and a live projection status dot when selected.
+- Each configured app appears as **Open <App>** directly below **Plugins** in the top-left sidebar with its macOS icon,
+  a live projection status dot when selected, and an inline **Release** button while associated
+  so you can stop window association cleanly at any time without closing the app.
 - Click any launcher to open or attach
   that app's window full-bleed inside DSH's main screen area (automatically yielding top clearance only
   while the left sidebar is collapsed).
+- Event-driven macOS workspace tracking preserves conjoined `Cmd+Tab` / Dock switching back
+  from third-party apps (staying in DSH if you click exposed DSH sidebar controls),
+  and automatically pauses and resumes across `Cmd+H` hide/unhide, window minimization, or desktop Space changes.
 - With hover-to-focus enabled (on by default), moving the pointer onto exposed DSH UI pre-activates DSH
   so your first click acts immediately, and resting back inside the main viewport returns focus to the external app.
-- Use **More (`...`)** beneath the sidebar launcher list to **Realign <App>** or **Pop out <App>** back
-  to its own desktop window without terminating the app.
+- Use the inline **Release** button inside **Open <App>**, or **More (`...`)** beneath the sidebar launcher list
+  to **Realign <App>** or **Pop out <App>** back to its own desktop window without terminating the app.
 
 ## Limitations
 
 - Interactive mode keeps a 1:1 unscaled rectangular region and briefly switches the macOS top menu bar
   to the target app while it is focused.
-- macOS native fullscreen isolates DSH in its own Space, so projection automatically pauses with a notice
-  until DSH leaves native fullscreen.
+- Each projection session binds one primary window per app (switching sibling windows
+  with `Cmd+`` inside the same app does not rebind automatically).
+- Cross-Space separation (including DSH native fullscreen or moving the target window
+  to another Space) pauses projection until both windows return to the same Space,
+  because macOS Accessibility cannot pull windows across Spaces.
+- macOS Stage Manager isolates separate apps into distinct stage groups, conflicting with dual-window stacking
+  unless both apps share a group or Stage Manager is disabled.
 
 [Project documentation](docs/README.md)

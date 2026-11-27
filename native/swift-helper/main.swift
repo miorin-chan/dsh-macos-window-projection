@@ -562,6 +562,15 @@ private enum WindowDragMode: String {
   case moveHost
 }
 
+private enum SuspendReason: Hashable {
+  case panelHidden
+  case dshMinimized
+  case targetMinimized
+  case dshHidden
+  case targetHidden
+  case differentSpace
+}
+
 private let kSyntheticDragAbortUserData: Int64 = 0x44534855
 
 private func dragEventTapCallback(
@@ -587,6 +596,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
   private var dshPid: pid_t?
   private var dshAppElement: AXUIElement?
   private var dshWindow: AXUIElement?
+  private var dshWindowId: CGWindowID?
   private var dshObserver: AXObserver?
 
   private var targetBundleId = kDefaultTargetBundleId
@@ -610,11 +620,18 @@ final class ProjectionCoordinator: @unchecked Sendable {
   private var pendingSyncWork: DispatchWorkItem?
   private var pendingSnapBackWork: DispatchWorkItem?
   private var pendingMoveHostSettleWork: DispatchWorkItem?
+  private var pendingConjoinedRaiseWork: DispatchWorkItem?
+  private var pendingSpaceCheckWork: DispatchWorkItem?
   private var lastPreviewAt: Date = .distantPast
   private var previewInFlight = false
   private var permissionTimer: DispatchSourceTimer?
   private var permissionPollKind: String = "accessibility"
   private var permissionPollDeadline: Date = .distantPast
+
+  private var suspendReasons = Set<SuspendReason>()
+  private var lastFrontmostPid: pid_t?
+  private var conjoinedRaisePending = false
+  private var conjoinedRaiseUntil: DispatchTime = .now()
 
   private var autoFocusOnHover: Bool = true
   private var previewEnabled: Bool = false
@@ -651,6 +668,40 @@ final class ProjectionCoordinator: @unchecked Sendable {
       let activePid = app.processIdentifier
       self?.axQueue.async {
         self?.handleApplicationActivated(pid: activePid)
+      }
+    }
+
+    center.addObserver(
+      forName: NSWorkspace.didHideApplicationNotification,
+      object: nil,
+      queue: nil
+    ) { [weak self] note in
+      guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+      let hiddenPid = app.processIdentifier
+      self?.axQueue.async {
+        self?.handleApplicationHidden(pid: hiddenPid)
+      }
+    }
+
+    center.addObserver(
+      forName: NSWorkspace.didUnhideApplicationNotification,
+      object: nil,
+      queue: nil
+    ) { [weak self] note in
+      guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+      let unhiddenPid = app.processIdentifier
+      self?.axQueue.async {
+        self?.handleApplicationUnhidden(pid: unhiddenPid)
+      }
+    }
+
+    center.addObserver(
+      forName: NSWorkspace.activeSpaceDidChangeNotification,
+      object: nil,
+      queue: nil
+    ) { [weak self] _ in
+      self?.axQueue.async {
+        self?.handleActiveSpaceChanged()
       }
     }
 
@@ -874,6 +925,13 @@ final class ProjectionCoordinator: @unchecked Sendable {
     pendingSyncWork?.cancel()
     pendingSnapBackWork?.cancel()
     pendingMoveHostSettleWork?.cancel()
+    pendingConjoinedRaiseWork?.cancel()
+    pendingConjoinedRaiseWork = nil
+    pendingSpaceCheckWork?.cancel()
+    pendingSpaceCheckWork = nil
+    suspendReasons.removeAll()
+    conjoinedRaisePending = false
+    conjoinedRaiseUntil = .now()
     stopDragEventTap()
     cleanupTargetObserver()
     cleanupDshObserver()
@@ -926,6 +984,8 @@ final class ProjectionCoordinator: @unchecked Sendable {
       return
     }
     dshWindow = dshWin
+    dshWindowId = cgWindowIdForAXWindow(dshWin, pid: dshApp.processIdentifier)
+    lastFrontmostPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
     installDshObserver(pid: dshApp.processIdentifier, window: dshWin)
 
     transition(to: .attaching)
@@ -971,6 +1031,9 @@ final class ProjectionCoordinator: @unchecked Sendable {
       return
     }
 
+    if targetApp.isHidden {
+      targetApp.unhide()
+    }
     if axBool(boundWindow, kAXMinimizedAttribute as CFString) == true {
       _ = AXUIElementSetAttributeValue(boundWindow, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
     }
@@ -1085,6 +1148,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
     targetWindowId = cgWindowIdForAXWindow(window, pid: pid)
     targetMovable = isSettable(window, kAXPositionAttribute as CFString)
     targetResizable = isSettable(window, kAXSizeAttribute as CFString)
+    suspendReasons.remove(.targetMinimized)
     installTargetObserver(pid: pid, window: window)
 
     emitEvent("windowBound", params: [
@@ -1205,6 +1269,131 @@ final class ProjectionCoordinator: @unchecked Sendable {
 
   // MARK: - Focus / Suspend / Detach
 
+  private func hasBoundSession() -> Bool {
+    targetPid != nil
+      && targetWindow != nil
+      && dshPid != nil
+      && dshWindow != nil
+      && state != .idle
+      && state != .detached
+      && state != .permissionRequired
+      && state != .error
+  }
+
+  private func bothWindowsOnActiveSpace() -> Bool {
+    guard let dshWid = dshWindowId, let targetWid = targetWindowId else { return true }
+    let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+    guard let infoList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]],
+          !infoList.isEmpty
+    else { return true }
+    var ids = Set<CGWindowID>()
+    for entry in infoList {
+      if let widNumber = entry[kCGWindowNumber as String] as? NSNumber {
+        ids.insert(CGWindowID(widNumber.uint32Value))
+      }
+    }
+    guard !ids.isEmpty else { return true }
+    return ids.contains(dshWid) && ids.contains(targetWid)
+  }
+
+  private func isDshDirectlyBehindTarget() -> Bool {
+    guard let dshWid = dshWindowId,
+          let dshPid,
+          let targetPid,
+          let dshWin = dshWindow,
+          let dshFrame = axFrame(dshWin)
+    else { return false }
+    let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+    guard let infoList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
+      return false
+    }
+    for entry in infoList {
+      if let alpha = (entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue, alpha <= 0.01 {
+        continue
+      }
+      guard let layer = entry[kCGWindowLayer as String] as? Int, layer == 0,
+            let widNumber = entry[kCGWindowNumber as String] as? NSNumber,
+            let ownerPid = entry[kCGWindowOwnerPID as String] as? pid_t
+      else { continue }
+      let wid = CGWindowID(widNumber.uint32Value)
+      if wid == dshWid {
+        return true
+      }
+      if ownerPid != targetPid && ownerPid != dshPid,
+         let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
+         let bounds = CGRect(dictionaryRepresentation: boundsDict),
+         bounds.width > 1, bounds.height > 1,
+         bounds.intersects(dshFrame)
+      {
+        return false
+      }
+    }
+    return false
+  }
+
+  private func raiseDshWindowForPairing() {
+    guard let dshApp = dshAppElement, let dshWin = dshWindow else { return }
+    let err = AXUIElementSetAttributeValue(dshApp, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    if err != .success, let dshPid {
+      DispatchQueue.main.async {
+        NSRunningApplication(processIdentifier: dshPid)?.activate()
+      }
+    }
+    _ = AXUIElementPerformAction(dshWin, kAXRaiseAction as CFString)
+  }
+
+  private func shouldAutoRestoreTargetOnDshActivate() -> Bool {
+    let sinceClick = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown)
+    let recentClick = sinceClick < 0.30
+    let mouseDown = anyMouseButtonPressed()
+    if !recentClick && !mouseDown {
+      return true
+    }
+    guard let pointer = currentPointerLocationQuartz(),
+          let dshWin = dshWindow,
+          let dshFrame = axFrame(dshWin)
+    else { return false }
+    if !dshFrame.contains(pointer) {
+      return true
+    }
+    guard let slot = latestSlotRect else { return false }
+    let topOffset = computeTopOffset(dshHeight: Double(dshFrame.height))
+    let slotScreenRect = CGRect(
+      x: Double(dshFrame.origin.x) + slot.x * zoomFactor,
+      y: Double(dshFrame.origin.y) + slot.y * zoomFactor + topOffset,
+      width: max(120.0, slot.width * zoomFactor),
+      height: max(120.0, slot.height * zoomFactor)
+    )
+    return slotScreenRect.contains(pointer)
+  }
+
+  private func scheduleConjoinedLiftFromTarget() {
+    pendingConjoinedRaiseWork?.cancel()
+    conjoinedRaisePending = true
+    conjoinedRaiseUntil = .now() + .milliseconds(350)
+    raiseDshWindowForPairing()
+
+    let work = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.pendingConjoinedRaiseWork = nil
+      let stillPending = self.conjoinedRaisePending
+      self.conjoinedRaisePending = false
+      self.conjoinedRaiseUntil = stillPending ? (.now() + .milliseconds(80)) : .now()
+      guard self.hasBoundSession(), self.suspendReasons.isEmpty else { return }
+      let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+      guard frontPid == self.dshPid || frontPid == self.targetPid else { return }
+      if self.state == .suspended {
+        self.state = .hostActive
+      }
+      if self.windowDragMode != .free {
+        self.syncTargetFrame(force: true)
+      }
+      self.focusTargetWindow()
+    }
+    pendingConjoinedRaiseWork = work
+    axQueue.asyncAfter(deadline: .now() + .milliseconds(35), execute: work)
+  }
+
   private func handleFocus(reqId: Any?, params: [String: Any]) {
     if isStaleSessionParam(params) {
       emitResponse(id: reqId, result: currentStatusPayload())
@@ -1225,6 +1414,30 @@ final class ProjectionCoordinator: @unchecked Sendable {
       emitResponse(id: reqId, result: currentStatusPayload())
       return
     }
+    suspendReasons.remove(.panelHidden)
+    if force {
+      if let pid = targetPid, let app = NSRunningApplication(processIdentifier: pid), app.isHidden {
+        app.unhide()
+        suspendReasons.remove(.targetHidden)
+      }
+      if let targetWin = targetWindow, axBool(targetWin, kAXMinimizedAttribute as CFString) == true {
+        _ = AXUIElementSetAttributeValue(targetWin, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        suspendReasons.remove(.targetMinimized)
+      }
+      if bothWindowsOnActiveSpace() {
+        suspendReasons.remove(.differentSpace)
+      }
+    } else if state == .suspended, !suspendReasons.isEmpty || !bothWindowsOnActiveSpace() {
+      emitResponse(id: reqId, result: currentStatusPayload())
+      return
+    }
+    if !suspendReasons.isEmpty {
+      emitResponse(id: reqId, result: currentStatusPayload())
+      return
+    }
+    if state == .suspended {
+      state = .hostActive
+    }
     syncTargetFrame(force: true)
     focusTargetWindow()
     emitResponse(id: reqId, result: currentStatusPayload())
@@ -1232,6 +1445,9 @@ final class ProjectionCoordinator: @unchecked Sendable {
 
   private func focusTargetWindow() {
     guard let targetWin = targetWindow, let targetApp = targetAppElement else { return }
+    if let pid = targetPid, let app = NSRunningApplication(processIdentifier: pid), app.isHidden {
+      app.unhide()
+    }
     if axBool(targetWin, kAXMinimizedAttribute as CFString) == true {
       _ = AXUIElementSetAttributeValue(targetWin, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
     }
@@ -1260,14 +1476,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
   }
 
   private func activateDshWindow() {
-    guard let dshApp = dshAppElement, let dshWin = dshWindow else { return }
-    let err = AXUIElementSetAttributeValue(dshApp, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-    if err != .success, let dshPid {
-      DispatchQueue.main.async {
-        NSRunningApplication(processIdentifier: dshPid)?.activate()
-      }
-    }
-    _ = AXUIElementPerformAction(dshWin, kAXRaiseAction as CFString)
+    raiseDshWindowForPairing()
     if state != .hostActive {
       transition(to: .hostActive)
     }
@@ -1497,7 +1706,14 @@ final class ProjectionCoordinator: @unchecked Sendable {
     pendingSyncWork?.cancel()
     pendingSnapBackWork?.cancel()
     pendingMoveHostSettleWork?.cancel()
+    pendingConjoinedRaiseWork?.cancel()
+    pendingConjoinedRaiseWork = nil
+    pendingSpaceCheckWork?.cancel()
+    pendingSpaceCheckWork = nil
+    conjoinedRaisePending = false
+    conjoinedRaiseUntil = .now()
     stopDragEventTap()
+    suspendReasons.insert(.panelHidden)
     if state != .idle && state != .detached {
       transition(to: .suspended)
     }
@@ -1512,9 +1728,18 @@ final class ProjectionCoordinator: @unchecked Sendable {
     pendingSyncWork?.cancel()
     pendingSnapBackWork?.cancel()
     pendingMoveHostSettleWork?.cancel()
+    pendingConjoinedRaiseWork?.cancel()
+    pendingConjoinedRaiseWork = nil
+    pendingSpaceCheckWork?.cancel()
+    pendingSpaceCheckWork = nil
+    suspendReasons.removeAll()
+    conjoinedRaisePending = false
+    conjoinedRaiseUntil = .now()
     stopDragEventTap()
     stopPointerMonitor()
     cleanupObservers()
+    dshWindowId = nil
+    lastFrontmostPid = nil
     targetPid = nil
     targetAppElement = nil
     targetWindow = nil
@@ -1594,14 +1819,18 @@ final class ProjectionCoordinator: @unchecked Sendable {
 
   private func handleDshAXNotification(_ name: String) {
     if name == kAXWindowMiniaturizedNotification {
-      transition(to: .suspended)
+      suspendReasons.insert(.dshMinimized)
+      pendingConjoinedRaiseWork?.cancel()
+      pendingConjoinedRaiseWork = nil
+      conjoinedRaisePending = false
+      if state != .suspended && hasBoundSession() {
+        transition(to: .suspended)
+      }
       return
     }
     if name == kAXWindowDeminiaturizedNotification {
-      if state == .suspended {
-        transition(to: .hostActive)
-        syncTargetFrame(force: true)
-      }
+      suspendReasons.remove(.dshMinimized)
+      reconcileSuspensionAndResume(activatedPid: NSWorkspace.shared.frontmostApplication?.processIdentifier)
       return
     }
     if DispatchTime.now() < suppressDshEchoUntil {
@@ -1625,21 +1854,32 @@ final class ProjectionCoordinator: @unchecked Sendable {
         syncTargetFrame(force: true)
         return
       }
+      pendingConjoinedRaiseWork?.cancel()
+      pendingConjoinedRaiseWork = nil
+      pendingSpaceCheckWork?.cancel()
+      pendingSpaceCheckWork = nil
+      suspendReasons.removeAll()
+      conjoinedRaisePending = false
+      conjoinedRaiseUntil = .now()
       transition(to: .detached)
       emitEvent("targetClosed", params: ["sessionId": sessionId, "processExited": false])
       return
     }
 
     if name == kAXWindowMiniaturizedNotification {
-      transition(to: .suspended)
+      suspendReasons.insert(.targetMinimized)
+      pendingConjoinedRaiseWork?.cancel()
+      pendingConjoinedRaiseWork = nil
+      conjoinedRaisePending = false
+      if state != .suspended && hasBoundSession() {
+        transition(to: .suspended)
+      }
       return
     }
 
     if name == kAXWindowDeminiaturizedNotification {
-      if state == .suspended {
-        syncTargetFrame(force: true)
-        transition(to: .hostActive)
-      }
+      suspendReasons.remove(.targetMinimized)
+      reconcileSuspensionAndResume(activatedPid: NSWorkspace.shared.frontmostApplication?.processIdentifier)
       return
     }
 
@@ -1758,27 +1998,223 @@ final class ProjectionCoordinator: @unchecked Sendable {
     axQueue.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: snapBack)
   }
 
-  private func handleApplicationActivated(pid: pid_t) {
-    guard state == .liveAttached || state == .hostActive else { return }
+  private func handleApplicationHidden(pid: pid_t) {
+    guard hasBoundSession() else { return }
     if pid == dshPid {
-      if state != .hostActive {
-        transition(to: .hostActive)
-      }
-      schedulePreviewCapture(immediate: true)
+      suspendReasons.insert(.dshHidden)
     } else if pid == targetPid {
-      if state != .liveAttached {
-        transition(to: .liveAttached)
+      suspendReasons.insert(.targetHidden)
+    } else {
+      return
+    }
+    pendingConjoinedRaiseWork?.cancel()
+    pendingConjoinedRaiseWork = nil
+    conjoinedRaisePending = false
+    if state != .suspended {
+      transition(to: .suspended)
+    }
+  }
+
+  private func handleApplicationUnhidden(pid: pid_t) {
+    guard hasBoundSession() else { return }
+    if pid == dshPid {
+      suspendReasons.remove(.dshHidden)
+    } else if pid == targetPid {
+      suspendReasons.remove(.targetHidden)
+    } else {
+      return
+    }
+    reconcileSuspensionAndResume(activatedPid: NSWorkspace.shared.frontmostApplication?.processIdentifier)
+  }
+
+  private func handleActiveSpaceChanged() {
+    guard hasBoundSession() else { return }
+    checkSpacePresence()
+    pendingSpaceCheckWork?.cancel()
+    let work = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.pendingSpaceCheckWork = nil
+      self.checkSpacePresence()
+    }
+    pendingSpaceCheckWork = work
+    axQueue.asyncAfter(deadline: .now() + .milliseconds(260), execute: work)
+  }
+
+  private func checkSpacePresence() {
+    guard hasBoundSession() else { return }
+    if suspendReasons.contains(.dshHidden)
+      || suspendReasons.contains(.targetHidden)
+      || suspendReasons.contains(.dshMinimized)
+      || suspendReasons.contains(.targetMinimized)
+    {
+      return
+    }
+    if bothWindowsOnActiveSpace() {
+      if suspendReasons.remove(.differentSpace) != nil {
+        reconcileSuspensionAndResume(activatedPid: NSWorkspace.shared.frontmostApplication?.processIdentifier)
       }
     } else {
+      suspendReasons.insert(.differentSpace)
+      pendingConjoinedRaiseWork?.cancel()
+      pendingConjoinedRaiseWork = nil
+      conjoinedRaisePending = false
+      if state != .suspended {
+        transition(to: .suspended)
+      }
+    }
+  }
+
+  private func reconcileSuspensionAndResume(activatedPid: pid_t?) {
+    guard hasBoundSession(), suspendReasons.isEmpty, state == .suspended else { return }
+    if !bothWindowsOnActiveSpace() {
+      suspendReasons.insert(.differentSpace)
+      return
+    }
+    if activatedPid == targetPid {
+      if !isDshDirectlyBehindTarget() {
+        scheduleConjoinedLiftFromTarget()
+      } else {
+        state = .hostActive
+        if windowDragMode != .free {
+          syncTargetFrame(force: true)
+        }
+        refreshHoverBackArming()
+        transition(to: .liveAttached)
+      }
+    } else if activatedPid == dshPid {
+      state = .hostActive
+      if windowDragMode != .free {
+        syncTargetFrame(force: true)
+      }
+      transition(to: .hostActive)
+      schedulePreviewCapture(immediate: true)
+    } else {
+      transition(to: .hostActive)
+    }
+  }
+
+  private func handleApplicationActivated(pid: pid_t) {
+    let previousPid = lastFrontmostPid
+    lastFrontmostPid = pid
+    guard hasBoundSession() else { return }
+
+    if pid == dshPid && DispatchTime.now() < conjoinedRaiseUntil {
+      conjoinedRaisePending = false
+      conjoinedRaiseUntil = .now()
+      return
+    }
+
+    if pid != dshPid && pid != targetPid {
+      pendingConjoinedRaiseWork?.cancel()
+      pendingConjoinedRaiseWork = nil
+      conjoinedRaisePending = false
+      conjoinedRaiseUntil = .now()
       if state == .liveAttached {
         transition(to: .hostActive)
         schedulePreviewCapture(immediate: false)
       }
+      return
+    }
+
+    if pid == dshPid, !(NSRunningApplication(processIdentifier: pid)?.isHidden ?? false) {
+      suspendReasons.remove(.dshHidden)
+    } else if pid == targetPid, !(NSRunningApplication(processIdentifier: pid)?.isHidden ?? false) {
+      suspendReasons.remove(.targetHidden)
+    }
+
+    if suspendReasons.contains(.differentSpace) && bothWindowsOnActiveSpace() {
+      suspendReasons.remove(.differentSpace)
+    }
+    if !suspendReasons.isEmpty {
+      pendingConjoinedRaiseWork?.cancel()
+      pendingConjoinedRaiseWork = nil
+      conjoinedRaisePending = false
+      if state != .suspended {
+        transition(to: .suspended)
+      }
+      return
+    }
+
+    if !bothWindowsOnActiveSpace() {
+      suspendReasons.insert(.differentSpace)
+      pendingConjoinedRaiseWork?.cancel()
+      pendingConjoinedRaiseWork = nil
+      conjoinedRaisePending = false
+      if state != .suspended {
+        transition(to: .suspended)
+      }
+      pendingSpaceCheckWork?.cancel()
+      let work = DispatchWorkItem { [weak self] in
+        guard let self else { return }
+        self.pendingSpaceCheckWork = nil
+        self.checkSpacePresence()
+      }
+      pendingSpaceCheckWork = work
+      axQueue.asyncAfter(deadline: .now() + .milliseconds(260), execute: work)
+      return
+    }
+
+    let cameFromExternal = (previousPid != nil && previousPid != dshPid && previousPid != targetPid)
+
+    if pid == targetPid {
+      pendingConjoinedRaiseWork?.cancel()
+      pendingConjoinedRaiseWork = nil
+      if cameFromExternal || !isDshDirectlyBehindTarget() {
+        scheduleConjoinedLiftFromTarget()
+      } else {
+        if state == .suspended {
+          state = .hostActive
+        }
+        if windowDragMode != .free {
+          syncTargetFrame(force: true)
+        }
+        refreshHoverBackArming()
+        if state != .liveAttached {
+          transition(to: .liveAttached)
+        }
+      }
+      return
+    }
+
+    // pid == dshPid
+    pendingConjoinedRaiseWork?.cancel()
+    pendingConjoinedRaiseWork = nil
+    if cameFromExternal && shouldAutoRestoreTargetOnDshActivate() {
+      if state != .hostActive {
+        transition(to: .hostActive)
+      }
+      let work = DispatchWorkItem { [weak self] in
+        guard let self else { return }
+        self.pendingConjoinedRaiseWork = nil
+        guard self.hasBoundSession(),
+              self.suspendReasons.isEmpty,
+              !anyMouseButtonPressed(),
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == self.dshPid
+        else { return }
+        if self.windowDragMode != .free {
+          self.syncTargetFrame(force: true)
+        }
+        self.focusTargetWindow()
+      }
+      pendingConjoinedRaiseWork = work
+      axQueue.asyncAfter(deadline: .now() + .milliseconds(35), execute: work)
+    } else {
+      if state != .hostActive {
+        transition(to: .hostActive)
+      }
+      schedulePreviewCapture(immediate: true)
     }
   }
 
   private func handleApplicationTerminated(pid: pid_t) {
     if pid == targetPid {
+      pendingConjoinedRaiseWork?.cancel()
+      pendingConjoinedRaiseWork = nil
+      pendingSpaceCheckWork?.cancel()
+      pendingSpaceCheckWork = nil
+      suspendReasons.removeAll()
+      conjoinedRaisePending = false
+      conjoinedRaiseUntil = .now()
       cleanupTargetObserver()
       targetPid = nil
       targetAppElement = nil

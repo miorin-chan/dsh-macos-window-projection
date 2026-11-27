@@ -618,6 +618,33 @@ export function ExternalAppPage({
               </button>
             </div>
           </div>
+        ) : state === 'suspended' ? (
+          <div className="dsh-wp-card">
+            <p className="dsh-wp-card-title">{appName}</p>
+            <p className="dsh-wp-card-desc">{t('hintSuspendedApp', { name: appName })}</p>
+            <div className="dsh-wp-card-actions" data-no-hover-focus="true">
+              <button
+                type="button"
+                className="dsh-wp-btn dsh-wp-btn-primary"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  void handleFocus(true)
+                }}
+              >
+                {t('actionFocusApp', { name: appName })}
+              </button>
+              <button
+                type="button"
+                className="dsh-wp-btn"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  void handlePopOut()
+                }}
+              >
+                {t('actionRelease')}
+              </button>
+            </div>
+          </div>
         ) : state === 'hostActive' && prefs.previewEnabled && snapshot?.previewFrame?.dataUrl ? (
           <>
             <img
