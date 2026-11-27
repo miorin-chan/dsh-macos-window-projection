@@ -11,12 +11,14 @@ import {
   IconCheckOutlineRegular,
   IconPlusOutlineRegular,
   IconRefreshOutlineRegular,
+  IconSearchOutlineRegular,
   IconSettingsOutlineRegular,
   IconTrashOutlineRegular,
   Input,
   SegmentedControl,
   Switch,
   Tag,
+  Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
@@ -119,20 +121,62 @@ const SETTINGS_CSS = `
   overflow-wrap: anywhere;
 }
 
+.dsh-wp-cfg-apps-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
 .dsh-wp-cfg-form {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
+  margin-top: 4px;
 }
 
-.dsh-wp-cfg-input-wrap {
+.dsh-wp-cfg .dsh-wp-cfg-search-input {
+  display: flex;
   flex: 1;
+  width: 100%;
   min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  gap: 8px;
+  box-sizing: border-box;
+  border: 0.5px solid var(--dsw-alias-border-l3, var(--dsw-alias-border-l4));
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-3, var(--dsw-alias-bg-layer-2));
+  transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
 }
 
-.dsh-wp-cfg-input-wrap :has(input[aria-invalid='true']) {
+.dsh-wp-cfg .dsh-wp-cfg-search-input:focus-within {
+  background: var(--dsw-alias-bg-base);
+  border-color: var(--dsw-alias-state-business-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
+}
+
+.dsh-wp-cfg .dsh-wp-cfg-search-input input {
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.dsh-wp-cfg .dsh-wp-cfg-search-input input::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.dsh-wp-cfg .dsh-wp-cfg-search-input:has(input[aria-invalid='true']) {
   border-color: var(--dsw-alias-state-error, #ef4444);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-error, #ef4444) 14%, transparent);
+}
+
+.dsh-wp-cfg .dsh-wp-cfg-add-btn {
+  flex: none;
+  height: 36px;
+  padding: 0 14px;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
 }
 
 .dsh-wp-cfg-error {
@@ -143,14 +187,69 @@ const SETTINGS_CSS = `
   overflow-wrap: anywhere;
 }
 
+.dsh-wp-cfg-app-card {
+  display: flex;
+  flex-direction: column;
+  margin-top: 4px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1, transparent);
+  overflow: hidden;
+}
+
+.dsh-wp-cfg-app-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 12px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l1);
+}
+
+.dsh-wp-cfg-app-row:last-child {
+  border-bottom: none;
+}
+
+@media (hover: hover) {
+  .dsh-wp-cfg-app-row:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
 .dsh-wp-cfg-app-icon {
   flex: none;
-  width: 20px;
-  height: 20px;
-  align-self: flex-start;
-  margin-top: 2px;
+  width: 24px;
+  height: 24px;
+  align-self: center;
   object-fit: contain;
-  border-radius: 4px;
+  border-radius: 5px;
+}
+
+.dsh-wp-cfg-app-meta {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.dsh-wp-cfg-app-name {
+  font-size: 13.5px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsh-wp-cfg-app-path {
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dsh-wp-cfg-control {
@@ -159,23 +258,33 @@ const SETTINGS_CSS = `
   align-items: center;
 }
 
-.dsh-wp-cfg-danger {
-  color: var(--dsw-alias-state-error, #ef4444);
-  border-color: color-mix(in srgb, var(--dsw-alias-state-error, #ef4444) 30%, transparent);
+.dsh-wp-cfg .dsh-wp-cfg-remove-btn {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--dsw-alias-label-tertiary);
+  border-radius: var(--dsw-radius-sm, 6px);
 }
 
 @media (hover: hover) {
-  .dsh-wp-cfg-danger:not(:disabled):hover {
-    background: color-mix(in srgb, var(--dsw-alias-state-error, #ef4444) 8%, transparent);
+  .dsh-wp-cfg .dsh-wp-cfg-remove-btn:not(:disabled):hover {
+    color: var(--dsw-alias-state-error, #ef4444);
+    background: color-mix(in srgb, var(--dsw-alias-state-error, #ef4444) 10%, transparent);
   }
 }
 
-.dsh-wp-cfg-empty {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 0 4px;
+.dsh-wp-cfg .dsh-wp-cfg-remove-btn:focus-visible {
+  color: var(--dsw-alias-state-error, #ef4444);
+  background: color-mix(in srgb, var(--dsw-alias-state-error, #ef4444) 10%, transparent);
+}
+
+.dsh-wp-cfg-empty-box {
+  margin-top: 4px;
+  padding: 20px 16px;
+  border: 0.5px dashed var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  text-align: center;
 }
 
 @container (max-width: 520px) {
@@ -183,12 +292,8 @@ const SETTINGS_CSS = `
     flex-direction: column;
     align-items: stretch;
   }
-  .dsh-wp-cfg-row:not(.dsh-wp-cfg-add-row),
-  .dsh-wp-cfg-empty {
+  .dsh-wp-cfg-row {
     flex-wrap: wrap;
-  }
-  .dsh-wp-cfg-app-row > .dsh-wp-cfg-control {
-    padding-left: 32px;
   }
 }
 
@@ -476,105 +581,79 @@ export function AppListSettings({
       </section>
 
       <section className="dsh-wp-cfg-section" data-dsh-wp-apps="">
-        <div className="dsh-wp-cfg-head">
+        <div className="dsh-wp-cfg-apps-head">
           <h4 className="dsh-wp-cfg-heading">{t('settingTitle')}</h4>
-          {apps.length > 0 && (
-            <Button
-              variant="outline"
-              size="sm"
-              icon={<IconRefreshOutlineRegular size={13} />}
-              onClick={() => {
-                setErrorText(null)
-                store.reset()
-              }}
-            >
-              {t('settingReset')}
-            </Button>
-          )}
+          <p className="dsh-wp-cfg-desc">{t('settingInputDesc')}</p>
         </div>
 
-        <div className="dsh-wp-cfg-list">
-          <div className="dsh-wp-cfg-row dsh-wp-cfg-add-row">
-            <div className="dsh-wp-cfg-copy">
-              <span className="dsh-wp-cfg-label">{t('settingInputLabel')}</span>
-              <p className="dsh-wp-cfg-desc">{t('settingInputDesc')}</p>
-            </div>
-            <form className="dsh-wp-cfg-form" onSubmit={(e) => { void handleAdd(e) }}>
-              <div className="dsh-wp-cfg-input-wrap">
-                <Input
-                  value={query}
-                  disabled={submitting}
-                  aria-label={t('settingInputLabel')}
-                  aria-invalid={errorText !== null ? 'true' : undefined}
-                  placeholder={t('settingPlaceholder')}
-                  onChange={(e) => {
-                    setQuery(e.target.value)
-                    if (errorText !== null) setErrorText(null)
-                  }}
-                />
-              </div>
-              <div className="dsh-wp-cfg-control">
-                <Button
-                  type="submit"
-                  variant="outline"
-                  size="sm"
-                  icon={<IconPlusOutlineRegular size={13} />}
-                  disabled={submitting || query.trim() === ''}
-                >
-                  {submitting ? t('settingAdding') : t('settingAdd')}
-                </Button>
-              </div>
-            </form>
-            {errorText !== null && <p className="dsh-wp-cfg-error">{errorText}</p>}
-          </div>
+        <form className="dsh-wp-cfg-form" onSubmit={(e) => { void handleAdd(e) }}>
+          <Input
+            className="dsh-wp-cfg-search-input"
+            icon={<IconSearchOutlineRegular size={14} />}
+            value={query}
+            disabled={submitting}
+            aria-label={t('settingInputLabel')}
+            aria-invalid={errorText !== null ? 'true' : undefined}
+            placeholder={t('settingPlaceholder')}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && (query !== '' || errorText !== null)) {
+                e.preventDefault()
+                setQuery('')
+                setErrorText(null)
+              }
+            }}
+            onChange={(e) => {
+              setQuery(e.target.value)
+              if (errorText !== null) setErrorText(null)
+            }}
+          />
+          <Button
+            type="submit"
+            variant="primary"
+            size="md"
+            className="dsh-wp-cfg-add-btn"
+            icon={<IconPlusOutlineRegular size={14} />}
+            disabled={submitting || query.trim() === ''}
+          >
+            {submitting ? t('settingAdding') : t('settingAdd')}
+          </Button>
+        </form>
+        {errorText !== null && <p className="dsh-wp-cfg-error">{errorText}</p>}
 
-          {apps.length === 0 ? (
-            <div className="dsh-wp-cfg-empty">
-              <p className="dsh-wp-cfg-desc">{t('settingEmpty')}</p>
-              <div className="dsh-wp-cfg-control">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  icon={<IconRefreshOutlineRegular size={13} />}
-                  onClick={() => {
-                    setErrorText(null)
-                    store.reset()
-                  }}
-                >
-                  {t('settingReset')}
-                </Button>
-              </div>
-            </div>
-          ) : (
-            apps.map((app) => (
-              <div key={app.id} className="dsh-wp-cfg-row dsh-wp-cfg-app-row" data-dsh-wp-app={app.bundleId}>
+        {apps.length === 0 ? (
+          <div className="dsh-wp-cfg-empty-box">
+            <p className="dsh-wp-cfg-desc">{t('settingEmpty')}</p>
+          </div>
+        ) : (
+          <div className="dsh-wp-cfg-app-card">
+            {apps.map((app) => (
+              <div key={app.id} className="dsh-wp-cfg-app-row" data-dsh-wp-app={app.bundleId}>
                 {app.iconDataUrl !== undefined ? (
                   <img className="dsh-wp-cfg-app-icon" src={app.iconDataUrl} alt="" draggable={false} />
                 ) : (
                   <DefaultAppGlyph />
                 )}
-                <div className="dsh-wp-cfg-copy">
-                  <span className="dsh-wp-cfg-label">{app.displayName}</span>
-                  <p className="dsh-wp-cfg-desc">{app.bundleId} · {app.appPath}</p>
+                <div className="dsh-wp-cfg-app-meta">
+                  <span className="dsh-wp-cfg-app-name">{app.displayName}</span>
+                  <span className="dsh-wp-cfg-app-path" title={app.bundleId}>{app.appPath}</span>
                 </div>
-                <div className="dsh-wp-cfg-control">
+                <Tooltip label={t('settingRemove')} side="left" delayMs={400} portal>
                   <Button
-                    variant="outline"
+                    variant="ghost"
                     size="sm"
-                    className="dsh-wp-cfg-danger"
-                    icon={<IconTrashOutlineRegular size={13} />}
+                    className="dsh-wp-cfg-remove-btn"
+                    aria-label={t('settingRemove')}
+                    icon={<IconTrashOutlineRegular size={14} />}
                     onClick={() => {
                       setErrorText(null)
                       store.remove(app.id)
                     }}
-                  >
-                    {t('settingRemove')}
-                  </Button>
-                </div>
+                  />
+                </Tooltip>
               </div>
-            ))
-          )}
-        </div>
+            ))}
+          </div>
+        )}
       </section>
     </div>
   )

@@ -13,7 +13,6 @@ let registration: {
         getSnapshot(): readonly { id: string; bundleId: string; displayName: string }[]
         add(app: unknown): { added: boolean; reason?: string }
         remove(id: string): void
-        reset(): void
       }
       createPreferencesStore: (storage?: Storage) => {
         getSnapshot(): { autoFocusOnHover: boolean; previewEnabled: boolean; windowDragMode: string }
@@ -74,6 +73,7 @@ const plugin = registration!.factory((id) => {
       IconPlusOutlineRegular: () => null,
       IconRefreshOutlineRegular: () => null,
       IconRightUpOutlineRegular: () => null,
+      IconSearchOutlineRegular: () => null,
       IconSettingsOutlineRegular: () => null,
       IconTrashOutlineRegular: () => null,
     }
@@ -203,6 +203,11 @@ test('registers detail settings, dynamic per-app sidebar launchers, handles remo
     assert.ok(typeof dict.actionRelease === 'string' && dict.actionRelease.length > 0, `${code} missing actionRelease`)
     assert.ok(typeof dict.actionReleaseTooltip === 'string' && dict.actionReleaseTooltip.length > 0, `${code} missing actionReleaseTooltip`)
     assert.ok(typeof dict.hintSuspendedApp === 'string' && dict.hintSuspendedApp.length > 0, `${code} missing hintSuspendedApp`)
+    assert.equal('settingReset' in dict, false, `${code} should not carry removed settingReset`)
+    assert.ok(typeof dict.settingTitle === 'string' && dict.settingTitle.length > 0, `${code} missing settingTitle`)
+    assert.ok(typeof dict.settingInputDesc === 'string' && dict.settingInputDesc.length > 0, `${code} missing settingInputDesc`)
+    assert.ok(typeof dict.settingPlaceholder === 'string' && dict.settingPlaceholder.length > 0, `${code} missing settingPlaceholder`)
+    assert.ok(typeof dict.settingEmpty === 'string' && dict.settingEmpty.length > 0, `${code} missing settingEmpty`)
   }
 
   // Plugin Detail settings and sidebar More menu actions registered

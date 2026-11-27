@@ -2,7 +2,7 @@
  * LocalStorage-backed store for user-configured macOS external apps.
  *
  * Seeds Finder by default only when storage has never been initialized;
- * removing all items persists an empty list until the user adds or resets.
+ * removing all items persists an empty list until the user adds an app.
  */
 
 import {
@@ -19,7 +19,6 @@ export interface AppStore {
   add(app: ConfiguredApp): { readonly added: boolean; readonly reason?: 'duplicate' }
   remove(id: string): void
   update(id: string, patch: Partial<ConfiguredApp>): void
-  reset(): void
   sync(): void
 }
 
@@ -103,9 +102,6 @@ export function createAppStore(storage?: Storage): AppStore {
         return { ...item, ...patch }
       })
       if (changed) publish(next, true)
-    },
-    reset() {
-      publish([DEFAULT_FINDER_APP], true)
     },
     sync() {
       publish(readFromStorage(storage), false)
