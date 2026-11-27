@@ -61,7 +61,10 @@ function indicatorForTone(tone: PanelStatusTone): StatusIndicatorStyle | null {
     case 'attaching':
       return { kind: 'dot', color: 'var(--dsw-alias-label-tertiary, #9ca3af)' }
     case 'recognized':
-      return { kind: 'ring', color: 'var(--dsw-alias-label-secondary, #6b7280)' }
+      return {
+        kind: 'ring',
+        color: 'color-mix(in srgb, var(--dsw-alias-label-tertiary, #9ca3af) 72%, var(--dsw-alias-bg-sidebar, var(--dsw-alias-bg-base, #808080)))',
+      }
     default:
       return null
   }
@@ -216,7 +219,7 @@ export function ExternalAppPanelIcon({
               height: indicatorSize,
               borderRadius: '999px',
               background: isRing ? sidebarBackdrop : indicator.color,
-              border: isRing ? `1.5px solid ${indicator.color}` : undefined,
+              border: isRing ? `1.25px solid ${indicator.color}` : undefined,
               boxShadow: `0 0 0 1.5px ${sidebarBackdrop}`,
               pointerEvents: 'none',
             }}
