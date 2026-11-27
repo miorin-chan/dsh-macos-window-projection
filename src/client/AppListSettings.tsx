@@ -22,6 +22,7 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { KnobItem, KnobRow, KnobsPanel } from '@miorin/dsh-plugin-knobs-ui'
 import type { PermissionStatus, WindowDragMode } from '../lib/protocol.js'
 import { ProjectionApiError, type WindowProjectionApi } from './api.js'
 import type { AppStore } from './app-store.js'
@@ -45,72 +46,12 @@ const SETTINGS_CSS = `
   min-width: 0;
 }
 
-.dsh-wp-cfg-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
 .dsh-wp-cfg-heading {
   margin: 0;
   font-size: 14px;
   line-height: 20px;
   font-weight: 500;
   color: var(--dsw-alias-label-primary);
-}
-
-.dsh-wp-cfg-list {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.dsh-wp-cfg-row {
-  display: flex;
-  align-items: center;
-  gap: 10px 12px;
-  min-width: 0;
-  padding: 12px 0;
-  border-bottom: 0.5px solid var(--dsw-alias-border-l1);
-}
-
-.dsh-wp-cfg-row:first-child {
-  padding-top: 4px;
-}
-
-.dsh-wp-cfg-row:last-child {
-  padding-bottom: 4px;
-  border-bottom: none;
-}
-
-.dsh-wp-cfg-add-row {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 10px;
-}
-
-.dsh-wp-cfg-copy {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.dsh-wp-cfg-label-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.dsh-wp-cfg-label {
-  font-size: 13.5px;
-  line-height: 20px;
-  font-weight: 500;
-  color: var(--dsw-alias-label-primary);
-  overflow-wrap: anywhere;
 }
 
 .dsh-wp-cfg-desc {
@@ -252,12 +193,6 @@ const SETTINGS_CSS = `
   white-space: nowrap;
 }
 
-.dsh-wp-cfg-control {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-}
-
 .dsh-wp-cfg .dsh-wp-cfg-remove-btn {
   flex: none;
   width: 28px;
@@ -291,9 +226,6 @@ const SETTINGS_CSS = `
   .dsh-wp-cfg-form {
     flex-direction: column;
     align-items: stretch;
-  }
-  .dsh-wp-cfg-row {
-    flex-wrap: wrap;
   }
 }
 
@@ -440,39 +372,40 @@ export function AppListSettings({
     <div className="dsh-wp-cfg" data-dsh-macos-window-projection-settings="">
       <style>{SETTINGS_CSS}</style>
 
-      <section className="dsh-wp-cfg-section" data-dsh-wp-permissions="">
-        <div className="dsh-wp-cfg-head">
-          <h4 className="dsh-wp-cfg-heading">{t('settingPermissionsTitle')}</h4>
-          {desktopSupported && (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={loadingPerms}
-              icon={<IconRefreshOutlineRegular size={13} />}
-              onClick={() => { void refreshPermissions() }}
-            >
-              {t('settingRefreshStatus')}
-            </Button>
-          )}
-        </div>
-
+      <KnobsPanel
+        scope="@miorin/dsh-macos-window-projection"
+        heading={t('settingPermissionsTitle')}
+        headingAction={desktopSupported ? (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={loadingPerms}
+            icon={<IconRefreshOutlineRegular size={13} />}
+            onClick={() => { void refreshPermissions() }}
+          >
+            {t('settingRefreshStatus')}
+          </Button>
+        ) : undefined}
+        keepHeadingInAggregate
+        data-dsh-wp-permissions=""
+      >
         {!desktopSupported ? (
-          <p className="dsh-wp-cfg-desc">{t('settingPermDesktopOnly')}</p>
+          <KnobItem>
+            <p className="knobs-desc">{t('settingPermDesktopOnly')}</p>
+          </KnobItem>
         ) : (
-          <div className="dsh-wp-cfg-list">
-            <div className="dsh-wp-cfg-row" data-dsh-wp-perm="accessibility">
-              <div className="dsh-wp-cfg-copy">
-                <div className="dsh-wp-cfg-label-row">
-                  <span className="dsh-wp-cfg-label">{t('settingAxLabel')}</span>
-                  {permissions !== null && (
-                    <Tag tone={axGranted ? 'success' : 'warning'}>
-                      {axGranted ? t('settingPermGranted') : t('settingPermRequired')}
-                    </Tag>
-                  )}
-                </div>
-                <p className="dsh-wp-cfg-desc">{t('settingAxDesc')}</p>
-              </div>
-              <div className="dsh-wp-cfg-control">
+          <>
+            <KnobRow
+              wrap="wide"
+              data-dsh-wp-perm="accessibility"
+              title={t('settingAxLabel')}
+              indicator={permissions !== null ? (
+                <Tag tone={axGranted ? 'success' : 'warning'}>
+                  {axGranted ? t('settingPermGranted') : t('settingPermRequired')}
+                </Tag>
+              ) : false}
+              description={t('settingAxDesc')}
+              control={(
                 <Button
                   variant="outline"
                   size="sm"
@@ -482,25 +415,24 @@ export function AppListSettings({
                 >
                   {axGranted ? t('settingPermOpenSettings') : t('settingPermRequest')}
                 </Button>
-              </div>
-            </div>
-
-            <div className="dsh-wp-cfg-row" data-dsh-wp-perm="screenRecording">
-              <div className="dsh-wp-cfg-copy">
-                <div className="dsh-wp-cfg-label-row">
-                  <span className="dsh-wp-cfg-label">{t('settingScreenLabel')}</span>
-                  {permissions !== null && (
-                    <Tag tone={screenGranted ? 'success' : 'neutral'}>
-                      {screenGranted ? t('settingPermGranted') : t('settingPermOptional')}
-                    </Tag>
-                  )}
-                </div>
-                <p className="dsh-wp-cfg-desc">
+              )}
+            />
+            <KnobRow
+              wrap="wide"
+              data-dsh-wp-perm="screenRecording"
+              title={t('settingScreenLabel')}
+              indicator={permissions !== null ? (
+                <Tag tone={screenGranted ? 'success' : 'neutral'}>
+                  {screenGranted ? t('settingPermGranted') : t('settingPermOptional')}
+                </Tag>
+              ) : false}
+              description={(
+                <>
                   {t('settingScreenDesc')}
                   {permissions !== null && !screenGranted ? ` ${t('settingPermScreenHint')}` : ''}
-                </p>
-              </div>
-              <div className="dsh-wp-cfg-control">
+                </>
+              )}
+              control={(
                 <Button
                   variant="outline"
                   size="sm"
@@ -510,92 +442,104 @@ export function AppListSettings({
                 >
                   {screenGranted ? t('settingPermOpenSettings') : t('settingPermRequest')}
                 </Button>
-              </div>
-            </div>
-          </div>
+              )}
+            />
+          </>
         )}
-      </section>
+      </KnobsPanel>
 
-      <section className="dsh-wp-cfg-section" data-dsh-wp-focus-settings="">
-        <div className="dsh-wp-cfg-head">
-          <h4 className="dsh-wp-cfg-heading">{t('settingFocusTitle')}</h4>
-        </div>
-        <div className="dsh-wp-cfg-list">
-          <div className="dsh-wp-cfg-row" data-dsh-wp-auto-focus="">
-            <div className="dsh-wp-cfg-copy">
-              <span className="dsh-wp-cfg-label">{t('settingAutoFocusLabel')}</span>
-              <p className="dsh-wp-cfg-desc">{t('settingAutoFocusDesc')}</p>
-            </div>
-            <div className="dsh-wp-cfg-control">
-              <Switch
-                checked={prefs.autoFocusOnHover}
-                label={t('settingAutoFocusLabel')}
-                onChange={(next) => {
-                  preferences.setAutoFocusOnHover(next)
-                  void api.setOptions({ autoFocusOnHover: next }).catch(() => {})
-                }}
-              />
-            </div>
-          </div>
-
-          <div className="dsh-wp-cfg-row" data-dsh-wp-return-previous="">
-            <div className="dsh-wp-cfg-copy">
-              <span className="dsh-wp-cfg-label">{t('settingReturnPreviousLabel')}</span>
-              <p className="dsh-wp-cfg-desc">{t('settingReturnPreviousDesc')}</p>
-            </div>
-            <div className="dsh-wp-cfg-control">
-              <Switch
-                checked={prefs.returnToPreviousPanel}
-                label={t('settingReturnPreviousLabel')}
-                onChange={(next) => {
-                  preferences.setReturnToPreviousPanel(next)
-                  void api.setOptions({ returnToPreviousPanel: next }).catch(() => {})
-                }}
-              />
-            </div>
-          </div>
-
-          <div className="dsh-wp-cfg-row" data-dsh-wp-preview-toggle="">
-            <div className="dsh-wp-cfg-copy">
-              <span className="dsh-wp-cfg-label">{t('settingPreviewLabel')}</span>
-              <p className="dsh-wp-cfg-desc">{t('settingPreviewDesc')}</p>
-            </div>
-            <div className="dsh-wp-cfg-control">
-              <Switch
-                checked={prefs.previewEnabled}
-                label={t('settingPreviewLabel')}
-                onChange={(next) => {
-                  preferences.setPreviewEnabled(next)
-                  void api.setOptions({ previewEnabled: next }).catch(() => {})
-                }}
-              />
-            </div>
-          </div>
-
-          <div className="dsh-wp-cfg-row" data-dsh-wp-drag-mode="">
-            <div className="dsh-wp-cfg-copy">
-              <span className="dsh-wp-cfg-label">{t('settingDragModeLabel')}</span>
-              <p className="dsh-wp-cfg-desc">{t('settingDragModeDesc')}</p>
-            </div>
-            <div className="dsh-wp-cfg-control">
-              <SegmentedControl<WindowDragMode>
-                id="dsh-wp-drag-mode"
-                value={prefs.windowDragMode}
-                label={t('settingDragModeLabel')}
-                options={[
-                  { value: 'lock', label: t('settingDragModeLock') },
-                  { value: 'free', label: t('settingDragModeFree') },
-                  { value: 'moveHost', label: t('settingDragModeMoveHost') },
-                ]}
-                onChange={(next) => {
-                  preferences.setWindowDragMode(next)
-                  void api.setOptions({ windowDragMode: next }).catch(() => {})
-                }}
-              />
-            </div>
-          </div>
-        </div>
-      </section>
+      <KnobsPanel
+        scope="@miorin/dsh-macos-window-projection"
+        heading={t('settingFocusTitle')}
+        keepHeadingInAggregate
+        data-dsh-wp-focus-settings=""
+      >
+        <KnobRow
+          wrap="wide"
+          data-dsh-wp-auto-focus=""
+          title={t('settingAutoFocusLabel')}
+          onTitleClick={() => {
+            const next = !prefs.autoFocusOnHover
+            preferences.setAutoFocusOnHover(next)
+            void api.setOptions({ autoFocusOnHover: next }).catch(() => {})
+          }}
+          description={t('settingAutoFocusDesc')}
+          control={(
+            <Switch
+              checked={prefs.autoFocusOnHover}
+              label={t('settingAutoFocusLabel')}
+              onChange={(next) => {
+                preferences.setAutoFocusOnHover(next)
+                void api.setOptions({ autoFocusOnHover: next }).catch(() => {})
+              }}
+            />
+          )}
+        />
+        <KnobRow
+          wrap="wide"
+          data-dsh-wp-return-previous=""
+          title={t('settingReturnPreviousLabel')}
+          onTitleClick={() => {
+            const next = !prefs.returnToPreviousPanel
+            preferences.setReturnToPreviousPanel(next)
+            void api.setOptions({ returnToPreviousPanel: next }).catch(() => {})
+          }}
+          description={t('settingReturnPreviousDesc')}
+          control={(
+            <Switch
+              checked={prefs.returnToPreviousPanel}
+              label={t('settingReturnPreviousLabel')}
+              onChange={(next) => {
+                preferences.setReturnToPreviousPanel(next)
+                void api.setOptions({ returnToPreviousPanel: next }).catch(() => {})
+              }}
+            />
+          )}
+        />
+        <KnobRow
+          wrap="wide"
+          data-dsh-wp-preview-toggle=""
+          title={t('settingPreviewLabel')}
+          onTitleClick={() => {
+            const next = !prefs.previewEnabled
+            preferences.setPreviewEnabled(next)
+            void api.setOptions({ previewEnabled: next }).catch(() => {})
+          }}
+          description={t('settingPreviewDesc')}
+          control={(
+            <Switch
+              checked={prefs.previewEnabled}
+              label={t('settingPreviewLabel')}
+              onChange={(next) => {
+                preferences.setPreviewEnabled(next)
+                void api.setOptions({ previewEnabled: next }).catch(() => {})
+              }}
+            />
+          )}
+        />
+        <KnobRow
+          wrap="wide"
+          data-dsh-wp-drag-mode=""
+          title={t('settingDragModeLabel')}
+          description={t('settingDragModeDesc')}
+          control={(
+            <SegmentedControl<WindowDragMode>
+              id="dsh-wp-drag-mode"
+              value={prefs.windowDragMode}
+              label={t('settingDragModeLabel')}
+              options={[
+                { value: 'lock', label: t('settingDragModeLock') },
+                { value: 'free', label: t('settingDragModeFree') },
+                { value: 'moveHost', label: t('settingDragModeMoveHost') },
+              ]}
+              onChange={(next) => {
+                preferences.setWindowDragMode(next)
+                void api.setOptions({ windowDragMode: next }).catch(() => {})
+              }}
+            />
+          )}
+        />
+      </KnobsPanel>
 
       <section className="dsh-wp-cfg-section" data-dsh-wp-apps="">
         <div className="dsh-wp-cfg-apps-head">
