@@ -14,12 +14,13 @@ import {
   IconSettingsOutlineRegular,
   IconTrashOutlineRegular,
   Input,
+  SegmentedControl,
   Switch,
   Tag,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import type { PermissionStatus } from '../lib/protocol.js'
+import type { PermissionStatus, WindowDragMode } from '../lib/protocol.js'
 import { ProjectionApiError, type WindowProjectionApi } from './api.js'
 import type { AppStore } from './app-store.js'
 import type { ExternalAppLocaleKey } from './locales.js'
@@ -444,6 +445,29 @@ export function AppListSettings({
                 onChange={(next) => {
                   preferences.setPreviewEnabled(next)
                   void api.setOptions({ previewEnabled: next }).catch(() => {})
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="dsh-wp-cfg-row" data-dsh-wp-drag-mode="">
+            <div className="dsh-wp-cfg-copy">
+              <span className="dsh-wp-cfg-label">{t('settingDragModeLabel')}</span>
+              <p className="dsh-wp-cfg-desc">{t('settingDragModeDesc')}</p>
+            </div>
+            <div className="dsh-wp-cfg-control">
+              <SegmentedControl<WindowDragMode>
+                id="dsh-wp-drag-mode"
+                value={prefs.windowDragMode}
+                label={t('settingDragModeLabel')}
+                options={[
+                  { value: 'lock', label: t('settingDragModeLock') },
+                  { value: 'free', label: t('settingDragModeFree') },
+                  { value: 'moveHost', label: t('settingDragModeMoveHost') },
+                ]}
+                onChange={(next) => {
+                  preferences.setWindowDragMode(next)
+                  void api.setOptions({ windowDragMode: next }).catch(() => {})
                 }}
               />
             </div>

@@ -216,6 +216,21 @@ test('Host registers all routes, resolves Spotlight apps, blocks remote Host hea
   assert.equal(previewOptionsRes.status, 200)
   assert.deepEqual(calls[4]?.arg, { previewEnabled: true })
 
+  const dragModeBadRes = await optionsRoute.fetch(new Request('http://dsh.internal/api/window-projection.options', {
+    method: 'POST',
+    headers: { host: '127.0.0.1:4192', 'content-type': 'application/json' },
+    body: JSON.stringify({ windowDragMode: 'invalid' }),
+  }))
+  assert.equal(dragModeBadRes.status, 400)
+
+  const dragModeOkRes = await optionsRoute.fetch(new Request('http://dsh.internal/api/window-projection.options', {
+    method: 'POST',
+    headers: { host: '127.0.0.1:4192', 'content-type': 'application/json' },
+    body: JSON.stringify({ windowDragMode: 'moveHost' }),
+  }))
+  assert.equal(dragModeOkRes.status, 200)
+  assert.deepEqual(calls[5]?.arg, { windowDragMode: 'moveHost' })
+
   // Teardown disposes bridge and removes every registered route.
   for (const effect of effects) await effect.dispose()
   assert.equal(isDisposed(), true)

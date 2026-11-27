@@ -310,6 +310,7 @@ export function ExternalAppPage({
         autoFocus,
         autoFocusOnHover: preferences.getSnapshot().autoFocusOnHover,
         previewEnabled: preferences.getSnapshot().previewEnabled,
+        windowDragMode: preferences.getSnapshot().windowDragMode,
       })
       connectedOnceRef.current = true
       applyOwnSnapshot(next)

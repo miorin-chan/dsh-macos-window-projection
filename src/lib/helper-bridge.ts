@@ -26,6 +26,7 @@ import {
   type ResolveAppResponse,
   type SessionActionRequest,
   type UpdateRectRequest,
+  type WindowDragMode,
 } from './protocol.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -85,6 +86,7 @@ export class HelperBridge {
   private disposed = false
   private autoFocusOnHover = true
   private previewEnabled = false
+  private windowDragMode: WindowDragMode = 'lock'
   private snapshot: ProjectionSnapshot
 
   constructor(options: HelperBridgeOptions = {}) {
@@ -154,6 +156,9 @@ export class HelperBridge {
     if (typeof input.previewEnabled === 'boolean') {
       this.previewEnabled = input.previewEnabled
     }
+    if (input.windowDragMode !== undefined) {
+      this.windowDragMode = input.windowDragMode
+    }
     const bundleId = input.bundleId || DEFAULT_TARGET_BUNDLE_ID
     const sessionId = input.sessionId ?? panelIdForBundleId(bundleId)
     const result = await this.request('attach', {
@@ -168,18 +173,22 @@ export class HelperBridge {
       autoFocus: input.autoFocus,
       autoFocusOnHover: this.autoFocusOnHover,
       previewEnabled: this.previewEnabled,
+      windowDragMode: this.windowDragMode,
     }, 10000)
     this.applyStatusPayload(result)
     return this.snapshot
   }
 
-  /** Synchronize runtime interaction options such as hover-to-focus and preview with the helper. */
+  /** Synchronize runtime interaction options such as hover-to-focus, preview, and drag mode with the helper. */
   async setOptions(input: ProjectionOptionsPatch): Promise<{ ok: true }> {
     if (typeof input.autoFocusOnHover === 'boolean') {
       this.autoFocusOnHover = input.autoFocusOnHover
     }
     if (typeof input.previewEnabled === 'boolean') {
       this.previewEnabled = input.previewEnabled
+    }
+    if (input.windowDragMode !== undefined) {
+      this.windowDragMode = input.windowDragMode
     }
     if (!this.previewEnabled && this.snapshot.previewFrame !== null) {
       this.snapshot = { ...this.snapshot, previewFrame: null }
@@ -191,6 +200,7 @@ export class HelperBridge {
     await this.request('setOptions', {
       autoFocusOnHover: this.autoFocusOnHover,
       previewEnabled: this.previewEnabled,
+      windowDragMode: this.windowDragMode,
     })
     return { ok: true }
   }

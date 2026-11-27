@@ -16,10 +16,11 @@ let registration: {
         reset(): void
       }
       createPreferencesStore: (storage?: Storage) => {
-        getSnapshot(): { autoFocusOnHover: boolean; previewEnabled: boolean }
+        getSnapshot(): { autoFocusOnHover: boolean; previewEnabled: boolean; windowDragMode: string }
         subscribe(listener: () => void): () => void
         setAutoFocusOnHover(enabled: boolean): void
         setPreviewEnabled(enabled: boolean): void
+        setWindowDragMode(mode: string): void
         sync(): void
       }
       createProjectionRuntimeStore: () => {
@@ -63,6 +64,7 @@ const plugin = registration!.factory((id) => {
       Button: () => null,
       Input: () => null,
       MenuItemButton: () => null,
+      SegmentedControl: () => null,
       Switch: () => null,
       Tag: () => null,
       IconCheckOutlineRegular: () => null,
@@ -259,11 +261,12 @@ test('registers detail settings, dynamic per-app sidebar launchers, handles remo
   assert.equal(detachedCalls.length, 0)
 })
 
-test('preferences store defaults hover focus on and preview off, persists toggles, and falls back safely', () => {
+test('preferences store defaults hover focus on, preview off, and drag mode lock; persists toggles cleanly', () => {
   const storage = makeMemoryStorage()
   const store = plugin.__test.createPreferencesStore(storage)
   assert.equal(store.getSnapshot().autoFocusOnHover, true)
   assert.equal(store.getSnapshot().previewEnabled, false)
+  assert.equal(store.getSnapshot().windowDragMode, 'lock')
 
   let notifications = 0
   const unsub = store.subscribe(() => {
@@ -272,10 +275,11 @@ test('preferences store defaults hover focus on and preview off, persists toggle
   store.setAutoFocusOnHover(false)
   assert.equal(store.getSnapshot().autoFocusOnHover, false)
   assert.equal(store.getSnapshot().previewEnabled, false)
+  assert.equal(store.getSnapshot().windowDragMode, 'lock')
   assert.equal(notifications, 1)
   assert.equal(
     storage.getItem(plugin.__test.PREFERENCES_STORAGE_KEY),
-    JSON.stringify({ autoFocusOnHover: false, previewEnabled: false }),
+    JSON.stringify({ autoFocusOnHover: false, previewEnabled: false, windowDragMode: 'lock' }),
   )
 
   // Setting the same value is a no-op
@@ -286,23 +290,36 @@ test('preferences store defaults hover focus on and preview off, persists toggle
   assert.equal(store.getSnapshot().previewEnabled, true)
   assert.equal(notifications, 2)
 
+  store.setWindowDragMode('moveHost')
+  assert.equal(store.getSnapshot().windowDragMode, 'moveHost')
+  assert.equal(notifications, 3)
+
   // New instance reads persisted toggles and syncs external updates
   const second = plugin.__test.createPreferencesStore(storage)
   assert.equal(second.getSnapshot().autoFocusOnHover, false)
   assert.equal(second.getSnapshot().previewEnabled, true)
-  store.setAutoFocusOnHover(true)
+  assert.equal(second.getSnapshot().windowDragMode, 'moveHost')
+  store.setWindowDragMode('free')
   second.sync()
-  assert.equal(second.getSnapshot().autoFocusOnHover, true)
+  assert.equal(second.getSnapshot().windowDragMode, 'free')
 
-  // Legacy JSON missing previewEnabled still inherits default false
+  // Legacy JSON missing new fields inherits safe defaults
   storage.setItem(plugin.__test.PREFERENCES_STORAGE_KEY, JSON.stringify({ autoFocusOnHover: false }))
   second.sync()
-  assert.deepEqual(second.getSnapshot(), { autoFocusOnHover: false, previewEnabled: false })
+  assert.deepEqual(second.getSnapshot(), { autoFocusOnHover: false, previewEnabled: false, windowDragMode: 'lock' })
+
+  // Invalid windowDragMode falls back to lock while keeping valid flags
+  storage.setItem(
+    plugin.__test.PREFERENCES_STORAGE_KEY,
+    JSON.stringify({ autoFocusOnHover: false, previewEnabled: true, windowDragMode: 'bogus' }),
+  )
+  second.sync()
+  assert.deepEqual(second.getSnapshot(), { autoFocusOnHover: false, previewEnabled: true, windowDragMode: 'lock' })
 
   // Corrupted storage falls back safely to defaults
   storage.setItem(plugin.__test.PREFERENCES_STORAGE_KEY, '{not-json')
   second.sync()
-  assert.deepEqual(second.getSnapshot(), { autoFocusOnHover: true, previewEnabled: false })
+  assert.deepEqual(second.getSnapshot(), { autoFocusOnHover: true, previewEnabled: false, windowDragMode: 'lock' })
 
   unsub()
 })

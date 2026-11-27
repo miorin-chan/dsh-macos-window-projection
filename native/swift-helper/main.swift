@@ -556,6 +556,25 @@ private enum ProjectionState: String {
   case error
 }
 
+private enum WindowDragMode: String {
+  case lock
+  case free
+  case moveHost
+}
+
+private let kSyntheticDragAbortUserData: Int64 = 0x44534855
+
+private func dragEventTapCallback(
+  proxy: CGEventTapProxy,
+  type: CGEventType,
+  event: CGEvent,
+  refcon: UnsafeMutableRawPointer?
+) -> Unmanaged<CGEvent>? {
+  guard let refcon else { return Unmanaged.passUnretained(event) }
+  let coordinator = Unmanaged<ProjectionCoordinator>.fromOpaque(refcon).takeUnretainedValue()
+  return coordinator.handleDragTapEvent(type: type, event: event)
+}
+
 // MARK: - Coordinator
 
 final class ProjectionCoordinator: @unchecked Sendable {
@@ -587,8 +606,10 @@ final class ProjectionCoordinator: @unchecked Sendable {
   private var lastWrittenFrame: CGRect?
   private var lastTargetBounds: CGRect?
   private var suppressEchoUntil: DispatchTime = .now()
+  private var suppressDshEchoUntil: DispatchTime = .now()
   private var pendingSyncWork: DispatchWorkItem?
   private var pendingSnapBackWork: DispatchWorkItem?
+  private var pendingMoveHostSettleWork: DispatchWorkItem?
   private var lastPreviewAt: Date = .distantPast
   private var previewInFlight = false
   private var permissionTimer: DispatchSourceTimer?
@@ -597,12 +618,18 @@ final class ProjectionCoordinator: @unchecked Sendable {
 
   private var autoFocusOnHover: Bool = true
   private var previewEnabled: Bool = false
+  private var windowDragMode: WindowDragMode = .lock
   private var pointerMonitorTimer: DispatchSourceTimer?
   private var hoverDshSince: DispatchTime?
   private var lastPointerLocation: CGPoint?
   private var lastPointerSampleTime: DispatchTime?
   private var hoverCooldownUntil: DispatchTime = .now()
   private var hoverBackArmed: Bool = true
+
+  private let dragTapLock = NSLock()
+  private var dragAbortActive: Bool = false
+  private var dragTapPort: CFMachPort?
+  private var dragTapSource: CFRunLoopSource?
 
   func start() {
     let parentPid = getppid()
@@ -679,15 +706,22 @@ final class ProjectionCoordinator: @unchecked Sendable {
     case "setOptions":
       if let enabled = params["autoFocusOnHover"] as? Bool {
         autoFocusOnHover = enabled
-        updatePointerMonitor()
       }
       if let preview = params["previewEnabled"] as? Bool {
         previewEnabled = preview
       }
+      if let modeStr = params["windowDragMode"] as? String,
+         let parsedMode = WindowDragMode(rawValue: modeStr)
+      {
+        windowDragMode = parsedMode
+      }
+      updateDragEventTap()
+      updatePointerMonitor()
       emitResponse(id: reqId, result: [
         "ok": true,
         "autoFocusOnHover": autoFocusOnHover,
         "previewEnabled": previewEnabled,
+        "windowDragMode": windowDragMode.rawValue,
       ])
 
     default:
@@ -839,6 +873,8 @@ final class ProjectionCoordinator: @unchecked Sendable {
     stopPermissionPolling()
     pendingSyncWork?.cancel()
     pendingSnapBackWork?.cancel()
+    pendingMoveHostSettleWork?.cancel()
+    stopDragEventTap()
     cleanupTargetObserver()
     cleanupDshObserver()
     lastWrittenFrame = nil
@@ -849,6 +885,11 @@ final class ProjectionCoordinator: @unchecked Sendable {
     }
     if let preview = params["previewEnabled"] as? Bool {
       previewEnabled = preview
+    }
+    if let modeStr = params["windowDragMode"] as? String,
+       let parsedMode = WindowDragMode(rawValue: modeStr)
+    {
+      windowDragMode = parsedMode
     }
 
     if let sid = params["sessionId"] as? String, !sid.isEmpty {
@@ -1099,6 +1140,13 @@ final class ProjectionCoordinator: @unchecked Sendable {
     axQueue.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: work)
   }
 
+  private func computeTopOffset(dshHeight: Double) -> Double {
+    if let vh = viewportHeight, vh > 50, dshHeight > vh + 1 {
+      return dshHeight - vh
+    }
+    return 0
+  }
+
   private func syncTargetFrame(force: Bool) {
     guard state != .suspended && state != .detached && state != .idle && state != .permissionRequired else {
       return
@@ -1109,12 +1157,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
           let dshFrame = axFrame(dshWin)
     else { return }
 
-    let topOffset: Double
-    if let vh = viewportHeight, vh > 50, dshFrame.height > vh + 1 {
-      topOffset = dshFrame.height - vh
-    } else {
-      topOffset = 0
-    }
+    let topOffset = computeTopOffset(dshHeight: Double(dshFrame.height))
 
     let desiredX = (Double(dshFrame.origin.x) + slot.x * zoomFactor).rounded()
     let desiredY = (Double(dshFrame.origin.y) + slot.y * zoomFactor + topOffset).rounded()
@@ -1232,23 +1275,133 @@ final class ProjectionCoordinator: @unchecked Sendable {
   }
 
   private func updatePointerMonitor() {
-    guard autoFocusOnHover,
-          state == .liveAttached,
+    guard state == .liveAttached,
           dshPid != nil,
-          targetWindow != nil
+          targetWindow != nil,
+          (autoFocusOnHover || windowDragMode != .free)
     else {
       stopPointerMonitor()
       return
     }
     guard pointerMonitorTimer == nil else { return }
-    refreshHoverBackArming()
+    if autoFocusOnHover {
+      refreshHoverBackArming()
+    }
     let timer = DispatchSource.makeTimerSource(queue: axQueue)
     timer.schedule(deadline: .now() + .milliseconds(16), repeating: .milliseconds(16), leeway: .milliseconds(4))
     timer.setEventHandler { [weak self] in
-      self?.pollPointerForHostPreActivation()
+      self?.onLiveMonitorTick()
     }
     timer.resume()
     pointerMonitorTimer = timer
+  }
+
+  private func onLiveMonitorTick() {
+    if autoFocusOnHover {
+      pollPointerForHostPreActivation()
+    }
+    if windowDragMode == .lock || windowDragMode == .moveHost {
+      if !anyMouseButtonPressed() {
+        dragTapLock.lock()
+        dragAbortActive = false
+        dragTapLock.unlock()
+      } else if state == .liveAttached, DispatchTime.now() >= suppressEchoUntil {
+        handleTargetGeometryDrift()
+      }
+    }
+  }
+
+  func handleDragTapEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+      dragTapLock.lock()
+      let port = dragTapPort
+      dragTapLock.unlock()
+      if let port {
+        CGEvent.tapEnable(tap: port, enable: true)
+      }
+      return Unmanaged.passUnretained(event)
+    }
+
+    if event.getIntegerValueField(.eventSourceUserData) == kSyntheticDragAbortUserData {
+      return Unmanaged.passUnretained(event)
+    }
+
+    dragTapLock.lock()
+    var aborting = dragAbortActive
+    if type == .leftMouseDown {
+      dragAbortActive = false
+      aborting = false
+    } else if type == .leftMouseUp && aborting {
+      dragAbortActive = false
+    }
+    dragTapLock.unlock()
+
+    if aborting && (type == .leftMouseDragged || type == .leftMouseUp) {
+      return nil
+    }
+    return Unmanaged.passUnretained(event)
+  }
+
+  private func updateDragEventTap() {
+    guard windowDragMode == .lock,
+          state == .liveAttached,
+          targetWindow != nil,
+          AXIsProcessTrusted()
+    else {
+      stopDragEventTap()
+      return
+    }
+
+    dragTapLock.lock()
+    let alreadyInstalled = dragTapPort != nil
+    dragTapLock.unlock()
+    if alreadyInstalled { return }
+
+    let mask = (CGEventMask(1) << CGEventType.leftMouseDown.rawValue)
+      | (CGEventMask(1) << CGEventType.leftMouseDragged.rawValue)
+      | (CGEventMask(1) << CGEventType.leftMouseUp.rawValue)
+    let refcon = Unmanaged.passUnretained(self).toOpaque()
+    guard let port = CGEvent.tapCreate(
+      tap: .cgSessionEventTap,
+      place: .headInsertEventTap,
+      options: .defaultTap,
+      eventsOfInterest: mask,
+      callback: dragEventTapCallback,
+      userInfo: refcon
+    ), let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0) else {
+      return
+    }
+
+    dragTapLock.lock()
+    dragAbortActive = false
+    dragTapPort = port
+    dragTapSource = source
+    dragTapLock.unlock()
+
+    let mainLoop = CFRunLoopGetMain()
+    CFRunLoopAddSource(mainLoop, source, .commonModes)
+    CGEvent.tapEnable(tap: port, enable: true)
+    CFRunLoopWakeUp(mainLoop)
+  }
+
+  private func stopDragEventTap() {
+    dragTapLock.lock()
+    dragAbortActive = false
+    let port = dragTapPort
+    let source = dragTapSource
+    dragTapPort = nil
+    dragTapSource = nil
+    dragTapLock.unlock()
+
+    if let port {
+      CGEvent.tapEnable(tap: port, enable: false)
+      CFMachPortInvalidate(port)
+    }
+    if let source {
+      let mainLoop = CFRunLoopGetMain()
+      CFRunLoopRemoveSource(mainLoop, source, .commonModes)
+      CFRunLoopWakeUp(mainLoop)
+    }
   }
 
   private func stopPointerMonitor() {
@@ -1343,6 +1496,8 @@ final class ProjectionCoordinator: @unchecked Sendable {
     }
     pendingSyncWork?.cancel()
     pendingSnapBackWork?.cancel()
+    pendingMoveHostSettleWork?.cancel()
+    stopDragEventTap()
     if state != .idle && state != .detached {
       transition(to: .suspended)
     }
@@ -1356,6 +1511,8 @@ final class ProjectionCoordinator: @unchecked Sendable {
     }
     pendingSyncWork?.cancel()
     pendingSnapBackWork?.cancel()
+    pendingMoveHostSettleWork?.cancel()
+    stopDragEventTap()
     stopPointerMonitor()
     cleanupObservers()
     targetPid = nil
@@ -1430,6 +1587,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
   }
 
   private func cleanupObservers() {
+    stopDragEventTap()
     cleanupTargetObserver()
     cleanupDshObserver()
   }
@@ -1444,6 +1602,9 @@ final class ProjectionCoordinator: @unchecked Sendable {
         transition(to: .hostActive)
         syncTargetFrame(force: true)
       }
+      return
+    }
+    if DispatchTime.now() < suppressDshEchoUntil {
       return
     }
     if state == .liveAttached || state == .hostActive {
@@ -1485,25 +1646,116 @@ final class ProjectionCoordinator: @unchecked Sendable {
     if DispatchTime.now() < suppressEchoUntil {
       return
     }
-    guard state == .liveAttached, let last = lastWrittenFrame, let targetWin = targetWindow,
+    handleTargetGeometryDrift()
+  }
+
+  private func handleTargetGeometryDrift() {
+    guard state == .liveAttached,
+          DispatchTime.now() >= suppressEchoUntil,
+          let last = lastWrittenFrame,
+          let targetWin = targetWindow,
           let current = axFrame(targetWin)
     else { return }
 
     lastTargetBounds = current
 
-    let delta = abs(current.origin.x - last.origin.x)
-      + abs(current.origin.y - last.origin.y)
-      + abs(current.width - last.width)
-      + abs(current.height - last.height)
-    if delta <= 2.0 { return }
+    let dx = abs(current.origin.x - last.origin.x)
+    let dy = abs(current.origin.y - last.origin.y)
+    let dw = abs(current.width - last.width)
+    let dh = abs(current.height - last.height)
+    if dx + dy + dw + dh <= 1.5 { return }
+
+    switch windowDragMode {
+    case .free:
+      return
+
+    case .lock:
+      abortTargetDragAndSnapBack(lastOrigin: last.origin)
+
+    case .moveHost:
+      if dw <= 2.0 && dh <= 2.0 {
+        pendingSnapBackWork?.cancel()
+        moveHostWithTargetFrame(current)
+      } else {
+        scheduleResizeSnapBack()
+      }
+    }
+  }
+
+  private func abortTargetDragAndSnapBack(lastOrigin: CGPoint) {
+    let pressed = anyMouseButtonPressed()
+    dragTapLock.lock()
+    let wasAborting = dragAbortActive
+    let hasTap = (dragTapPort != nil)
+    if pressed && hasTap {
+      dragAbortActive = true
+    }
+    dragTapLock.unlock()
+
+    if hasTap && !wasAborting && pressed {
+      let loc = currentPointerLocationQuartz() ?? lastOrigin
+      if let upEvent = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: loc, mouseButton: .left) {
+        upEvent.setIntegerValueField(.eventSourceUserData, value: kSyntheticDragAbortUserData)
+        upEvent.post(tap: .cgSessionEventTap)
+      }
+    }
+
+    syncTargetFrame(force: true)
 
     pendingSnapBackWork?.cancel()
+    let delayMs = hasTap ? 40 : 140
     let snapBack = DispatchWorkItem { [weak self] in
-      guard let self, self.state == .liveAttached else { return }
+      guard let self, self.state == .liveAttached, self.windowDragMode == .lock else { return }
       self.syncTargetFrame(force: true)
     }
     pendingSnapBackWork = snapBack
-    axQueue.asyncAfter(deadline: .now() + .milliseconds(220), execute: snapBack)
+    axQueue.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: snapBack)
+  }
+
+  private func moveHostWithTargetFrame(_ current: CGRect) {
+    guard let dshWin = dshWindow,
+          let slot = latestSlotRect,
+          let dshFrame = axFrame(dshWin)
+    else { return }
+
+    let topOffset = computeTopOffset(dshHeight: Double(dshFrame.height))
+    let desiredDshX = (Double(current.origin.x) - slot.x * zoomFactor).rounded()
+    let desiredDshY = (Double(current.origin.y) - slot.y * zoomFactor - topOffset).rounded()
+
+    suppressDshEchoUntil = .now() + .milliseconds(160)
+    setAXPoint(dshWin, CGPoint(x: desiredDshX, y: desiredDshY))
+    lastWrittenFrame = current
+    lastTargetBounds = current
+
+    scheduleMoveHostSettle(delayMs: 140)
+  }
+
+  private func scheduleMoveHostSettle(delayMs: Int) {
+    pendingMoveHostSettleWork?.cancel()
+    let work = DispatchWorkItem { [weak self] in
+      guard let self, self.state == .liveAttached, self.windowDragMode == .moveHost else { return }
+      if anyMouseButtonPressed() {
+        self.scheduleMoveHostSettle(delayMs: 100)
+        return
+      }
+      self.syncTargetFrame(force: true)
+    }
+    pendingMoveHostSettleWork = work
+    axQueue.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: work)
+  }
+
+  private func scheduleResizeSnapBack(delayMs: Int = 180) {
+    pendingSnapBackWork?.cancel()
+    let snapBack = DispatchWorkItem { [weak self] in
+      guard let self, self.state == .liveAttached, self.windowDragMode == .moveHost else { return }
+      if anyMouseButtonPressed() {
+        self.scheduleResizeSnapBack(delayMs: 100)
+        return
+      }
+      self.syncTargetFrame(force: true)
+    }
+    pendingSnapBackWork = snapBack
+    axQueue.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: snapBack)
   }
 
   private func handleApplicationActivated(pid: pid_t) {
@@ -1595,12 +1847,14 @@ final class ProjectionCoordinator: @unchecked Sendable {
 
   private func transition(to next: ProjectionState) {
     state = next
+    updateDragEventTap()
     updatePointerMonitor()
     emitEvent("stateChanged", params: currentStatusPayload())
   }
 
   private func emitError(_ code: String, _ message: String) {
     state = .error
+    updateDragEventTap()
     updatePointerMonitor()
     emitEvent("error", params: [
       "sessionId": sessionId,

@@ -64,16 +64,25 @@ export interface PreviewFrame {
   readonly dataUrl: string
 }
 
+/** How dragging or resizing the embedded macOS target window behaves. */
+export type WindowDragMode = 'lock' | 'free' | 'moveHost'
+
+export function isWindowDragMode(value: unknown): value is WindowDragMode {
+  return value === 'lock' || value === 'free' || value === 'moveHost'
+}
+
 /** Runtime interaction options synchronized with the macOS projection helper. */
 export interface ProjectionOptions {
   readonly autoFocusOnHover: boolean
   readonly previewEnabled: boolean
+  readonly windowDragMode: WindowDragMode
 }
 
 /** Partial runtime options patch accepted by `/api/window-projection.options`. */
 export interface ProjectionOptionsPatch {
   readonly autoFocusOnHover?: boolean
   readonly previewEnabled?: boolean
+  readonly windowDragMode?: WindowDragMode
 }
 
 /** Configured external application entry persisted by the Client UI. */
@@ -125,6 +134,7 @@ export interface ConnectRequest {
   readonly autoFocus: boolean
   readonly autoFocusOnHover?: boolean
   readonly previewEnabled?: boolean
+  readonly windowDragMode?: WindowDragMode
 }
 
 /** Rect update request parsed from HTTP POST body. */
@@ -247,6 +257,7 @@ export function parseConnectRequest(raw: unknown): ConnectRequest | undefined {
       autoFocus: true,
       autoFocusOnHover: true,
       previewEnabled: false,
+      windowDragMode: 'lock',
     }
   }
   if (!isRecord(raw)) return undefined
@@ -307,6 +318,12 @@ export function parseConnectRequest(raw: unknown): ConnectRequest | undefined {
     previewEnabled = raw.previewEnabled
   }
 
+  let windowDragMode: WindowDragMode = 'lock'
+  if (raw.windowDragMode !== undefined) {
+    if (!isWindowDragMode(raw.windowDragMode)) return undefined
+    windowDragMode = raw.windowDragMode
+  }
+
   return {
     sessionId,
     bundleId,
@@ -318,6 +335,7 @@ export function parseConnectRequest(raw: unknown): ConnectRequest | undefined {
     autoFocus,
     autoFocusOnHover,
     previewEnabled,
+    windowDragMode,
   }
 }
 
@@ -395,10 +413,14 @@ export function parseOptionsRequest(raw: unknown): ProjectionOptionsPatch | unde
   if (!isRecord(raw)) return undefined
   if (raw.autoFocusOnHover !== undefined && typeof raw.autoFocusOnHover !== 'boolean') return undefined
   if (raw.previewEnabled !== undefined && typeof raw.previewEnabled !== 'boolean') return undefined
-  if (raw.autoFocusOnHover === undefined && raw.previewEnabled === undefined) return undefined
+  if (raw.windowDragMode !== undefined && !isWindowDragMode(raw.windowDragMode)) return undefined
+  if (raw.autoFocusOnHover === undefined && raw.previewEnabled === undefined && raw.windowDragMode === undefined) {
+    return undefined
+  }
   return {
     ...(raw.autoFocusOnHover !== undefined ? { autoFocusOnHover: raw.autoFocusOnHover } : {}),
     ...(raw.previewEnabled !== undefined ? { previewEnabled: raw.previewEnabled } : {}),
+    ...(raw.windowDragMode !== undefined ? { windowDragMode: raw.windowDragMode } : {}),
   }
 }
 

@@ -25,7 +25,8 @@ Disable it in **Plugins** to unload and detach cleanly.
 ## Use
 
 - Open the **dsh-macos-window-projection** detail page under **Plugins** to check or request macOS **Accessibility**
-  and optional **Screen Recording** permissions, toggle bidirectional hover-to-focus,
+  and optional **Screen Recording** permissions, toggle hover-to-focus and background preview,
+  choose child-window drag behavior (**Locked** / **Free move** / **Drag DSH**),
   and add macOS apps by Spotlight name (for example `Finder`, `访达`, `Calculator`, `计算器`, `Cursor`, `WeChat`).
 - Each configured app appears as **Open <App>** directly below **Plugins** in the top-left sidebar
   with its macOS icon and a live projection status dot when selected.
