@@ -81,6 +81,10 @@ function makeFakeBridge() {
       calls.push({ method: 'setOptions', arg: input })
       return { ok: true as const }
     },
+    async syncApps(input: unknown) {
+      calls.push({ method: 'syncApps', arg: input })
+      return snapshot
+    },
     async dispose() {
       disposed = true
       calls.push({ method: 'dispose' })
@@ -119,10 +123,11 @@ test('Host registers all routes, resolves Spotlight apps, blocks remote Host hea
 
   apply(ctx as never, undefined, { bridge: bridge as never })
 
-  assert.equal(routes.size, 10)
+  assert.equal(routes.size, 11)
   const connectRoute = routes.get('/api/window-projection.connect')!
   const resolveRoute = routes.get('/api/window-projection.resolve-app')!
   const optionsRoute = routes.get('/api/window-projection.options')!
+  const syncAppsRoute = routes.get('/api/window-projection.sync-apps')!
 
   // Remote Tailnet Host header must be rejected with 403 before calling bridge.
   const remoteRes = await resolveRoute.fetch(new Request('http://dsh.internal/api/window-projection.resolve-app', {
@@ -249,6 +254,39 @@ test('Host registers all routes, resolves Spotlight apps, blocks remote Host hea
   assert.equal(returnPrevOkRes.status, 200)
   assert.deepEqual(calls[6]?.arg, { returnToPreviousPanel: true })
 
+  // Sync-apps route validates loopback origin, configured app entries, and updates bridge.
+  const remoteSyncRes = await syncAppsRoute.fetch(new Request('http://dsh.internal/api/window-projection.sync-apps', {
+    method: 'POST',
+    headers: { host: 'macbook.tailnet.ts.net', 'content-type': 'application/json' },
+    body: JSON.stringify({ apps: [] }),
+  }))
+  assert.equal(remoteSyncRes.status, 403)
+
+  const badSyncRes = await syncAppsRoute.fetch(new Request('http://dsh.internal/api/window-projection.sync-apps', {
+    method: 'POST',
+    headers: { host: '127.0.0.1:4192', 'content-type': 'application/json' },
+    body: JSON.stringify({ apps: [{ bundleId: '   ' }] }),
+  }))
+  assert.equal(badSyncRes.status, 400)
+
+  const okSyncRes = await syncAppsRoute.fetch(new Request('http://dsh.internal/api/window-projection.sync-apps', {
+    method: 'POST',
+    headers: { host: '127.0.0.1:4192', 'content-type': 'application/json' },
+    body: JSON.stringify({
+      apps: [{ bundleId: 'com.apple.finder', appPath: '/System/Library/CoreServices/Finder.app' }],
+      returnToPreviousPanel: true,
+    }),
+  }))
+  assert.equal(okSyncRes.status, 200)
+  assert.deepEqual(calls[7]?.arg, {
+    apps: [{
+      sessionId: 'external-app:com.apple.finder',
+      bundleId: 'com.apple.finder',
+      appPath: '/System/Library/CoreServices/Finder.app',
+    }],
+    returnToPreviousPanel: true,
+  })
+
   // Teardown disposes bridge and removes every registered route.
   for (const effect of effects) await effect.dispose()
   assert.equal(isDisposed(), true)
@@ -368,5 +406,79 @@ test('HelperBridge forwards returnToPreviousPanel option and translates hostFocu
   assert.ok(snapshots.length >= 2)
 
   unsub()
+  await bridge.dispose()
+})
+
+test('HelperBridge.syncApps forwards dshPid, apps, and options and adopts managedSessionIds', async () => {
+  const rpcCalls: { method: string; params: Record<string, unknown>; id: number }[] = []
+  const fakeChild = new EventEmitter() as EventEmitter & {
+    stdin: PassThrough
+    stdout: PassThrough
+    stderr: PassThrough
+    killed: boolean
+    exitCode: number | null
+    kill: () => boolean
+  }
+  fakeChild.stdin = new PassThrough()
+  fakeChild.stdout = new PassThrough()
+  fakeChild.stderr = new PassThrough()
+  fakeChild.killed = false
+  fakeChild.exitCode = null
+  fakeChild.kill = () => {
+    fakeChild.killed = true
+    fakeChild.exitCode = 0
+    return true
+  }
+
+  let stdinBuf = ''
+  fakeChild.stdin.setEncoding('utf8')
+  fakeChild.stdin.on('data', (chunk: string) => {
+    stdinBuf += chunk
+    let idx = stdinBuf.indexOf('\n')
+    while (idx >= 0) {
+      const line = stdinBuf.slice(0, idx).trim()
+      stdinBuf = stdinBuf.slice(idx + 1)
+      if (line !== '') {
+        const msg = JSON.parse(line) as { id: number; method: string; params: Record<string, unknown> }
+        rpcCalls.push(msg)
+        const result = {
+          state: 'idle',
+          permissions: { accessibility: true, screenRecording: false },
+          dshPid: 2222,
+          dshWindowFound: true,
+          session: null,
+          managedSessionIds: msg.method === 'syncApps' ? ['external-app:com.apple.finder'] : [],
+        }
+        fakeChild.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) + '\n')
+      }
+      idx = stdinBuf.indexOf('\n')
+    }
+  })
+
+  const bridge = new HelperBridge({
+    platform: 'darwin',
+    dshPid: 2222,
+    helperExists: () => true,
+    spawnImpl: (() => fakeChild) as never,
+  })
+
+  const snap = await bridge.syncApps({
+    apps: [{
+      sessionId: 'external-app:com.apple.finder',
+      bundleId: 'com.apple.finder',
+      appPath: '/System/Library/CoreServices/Finder.app',
+    }],
+    autoFocusOnHover: false,
+    windowDragMode: 'moveHost',
+    returnToPreviousPanel: true,
+  })
+
+  assert.equal(rpcCalls[0]?.method, 'syncApps')
+  assert.equal(rpcCalls[0]?.params.dshPid, 2222)
+  assert.equal(rpcCalls[0]?.params.autoFocusOnHover, false)
+  assert.equal(rpcCalls[0]?.params.windowDragMode, 'moveHost')
+  assert.equal(rpcCalls[0]?.params.returnToPreviousPanel, true)
+  assert.deepEqual(snap.managedSessionIds, ['external-app:com.apple.finder'])
+
   await bridge.dispose()
 })

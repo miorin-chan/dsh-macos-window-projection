@@ -174,6 +174,22 @@ export interface PermissionActionRequest {
   readonly kind: 'accessibility' | 'screenRecording'
 }
 
+/** Single configured external app descriptor synchronized with the native helper. */
+export interface SyncAppEntry {
+  readonly sessionId: string
+  readonly bundleId: string
+  readonly appPath?: string
+}
+
+/** Configured external app roster and options push parsed from HTTP POST body. */
+export interface SyncAppsRequest {
+  readonly apps: readonly SyncAppEntry[]
+  readonly autoFocusOnHover?: boolean
+  readonly previewEnabled?: boolean
+  readonly windowDragMode?: WindowDragMode
+  readonly returnToPreviousPanel?: boolean
+}
+
 export const DEFAULT_TARGET_BUNDLE_ID = 'com.apple.finder'
 export const DEFAULT_SESSION_ID = 'external-app:com.apple.finder'
 
@@ -427,27 +443,58 @@ export function parsePermissionActionRequest(raw: unknown): PermissionActionRequ
   return { kind: raw.kind }
 }
 
-/** Validate a `/api/window-projection.options` payload. */
-export function parseOptionsRequest(raw: unknown): ProjectionOptionsPatch | undefined {
-  if (!isRecord(raw)) return undefined
-  if (raw.autoFocusOnHover !== undefined && typeof raw.autoFocusOnHover !== 'boolean') return undefined
-  if (raw.previewEnabled !== undefined && typeof raw.previewEnabled !== 'boolean') return undefined
-  if (raw.windowDragMode !== undefined && !isWindowDragMode(raw.windowDragMode)) return undefined
-  if (raw.returnToPreviousPanel !== undefined && typeof raw.returnToPreviousPanel !== 'boolean') return undefined
-  if (
-    raw.autoFocusOnHover === undefined
-    && raw.previewEnabled === undefined
-    && raw.windowDragMode === undefined
-    && raw.returnToPreviousPanel === undefined
-  ) {
-    return undefined
-  }
+function parseOptionsPatchFields(raw: Record<string, unknown>): ProjectionOptionsPatch | null {
+  if (raw.autoFocusOnHover !== undefined && typeof raw.autoFocusOnHover !== 'boolean') return null
+  if (raw.previewEnabled !== undefined && typeof raw.previewEnabled !== 'boolean') return null
+  if (raw.windowDragMode !== undefined && !isWindowDragMode(raw.windowDragMode)) return null
+  if (raw.returnToPreviousPanel !== undefined && typeof raw.returnToPreviousPanel !== 'boolean') return null
   return {
     ...(raw.autoFocusOnHover !== undefined ? { autoFocusOnHover: raw.autoFocusOnHover } : {}),
     ...(raw.previewEnabled !== undefined ? { previewEnabled: raw.previewEnabled } : {}),
     ...(raw.windowDragMode !== undefined ? { windowDragMode: raw.windowDragMode } : {}),
     ...(raw.returnToPreviousPanel !== undefined ? { returnToPreviousPanel: raw.returnToPreviousPanel } : {}),
   }
+}
+
+/** Validate a `/api/window-projection.options` payload. */
+export function parseOptionsRequest(raw: unknown): ProjectionOptionsPatch | undefined {
+  if (!isRecord(raw)) return undefined
+  const patch = parseOptionsPatchFields(raw)
+  if (patch === null || Object.keys(patch).length === 0) {
+    return undefined
+  }
+  return patch
+}
+
+/** Validate a `/api/window-projection.sync-apps` payload. */
+export function parseSyncAppsRequest(raw: unknown): SyncAppsRequest | undefined {
+  if (!isRecord(raw) || !Array.isArray(raw.apps)) return undefined
+  const patch = parseOptionsPatchFields(raw)
+  if (patch === null) return undefined
+
+  const seen = new Set<string>()
+  const apps: SyncAppEntry[] = []
+  for (const item of raw.apps) {
+    if (!isRecord(item)) return undefined
+    const bundleId = optionalNonEmptyString(item.bundleId)
+    if (!bundleId) return undefined
+    const explicitSessionId = optionalNonEmptyString(item.sessionId)
+    if (explicitSessionId === null) return undefined
+    const appPath = optionalNonEmptyString(item.appPath)
+    if (appPath === null) return undefined
+
+    const sessionId = explicitSessionId ?? panelIdForBundleId(bundleId)
+    if (seen.has(sessionId)) continue
+    seen.add(sessionId)
+
+    apps.push({
+      sessionId,
+      bundleId,
+      ...(appPath !== undefined ? { appPath } : {}),
+    })
+  }
+
+  return { apps, ...patch }
 }
 
 /**

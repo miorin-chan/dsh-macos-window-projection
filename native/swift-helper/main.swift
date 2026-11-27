@@ -578,6 +578,12 @@ private struct ManagedSession {
   var lastTargetBounds: CGRect?
 }
 
+private struct ConfiguredAppSpec {
+  let sessionId: String
+  let bundleId: String
+  var appPath: String?
+}
+
 private enum ConjoinedLiftPhase {
   case idle
   case settlingBeforeLift(sessionId: String)
@@ -617,6 +623,8 @@ final class ProjectionCoordinator: @unchecked Sendable {
   private var differentSpace = false
 
   private var managedSessions: [String: ManagedSession] = [:]
+  private var configuredApps: [String: ConfiguredAppSpec] = [:]
+  private var releasedSessionIds: Set<String> = []
   private var activeSessionId: String?
   private var activeSession: ManagedSession? {
     activeSessionId.flatMap { managedSessions[$0] }
@@ -633,6 +641,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
   private var pendingSnapBackWork: DispatchWorkItem?
   private var pendingMoveHostSettleWork: DispatchWorkItem?
   private var pendingConjoinedWork: DispatchWorkItem?
+  private var pendingDeferredAdoptWork: DispatchWorkItem?
   private var pendingSpaceCheckWorks: [DispatchWorkItem] = []
   private var pendingSpaceResumeSessionId: String?
   private var lastPreviewAt: Date = .distantPast
@@ -766,21 +775,11 @@ final class ProjectionCoordinator: @unchecked Sendable {
     case "detach":
       handleDetach(reqId: reqId, params: params)
 
+    case "syncApps":
+      handleSyncApps(reqId: reqId, params: params)
+
     case "setOptions":
-      if let enabled = params["autoFocusOnHover"] as? Bool {
-        autoFocusOnHover = enabled
-      }
-      if let preview = params["previewEnabled"] as? Bool {
-        previewEnabled = preview
-      }
-      if let modeStr = params["windowDragMode"] as? String,
-         let parsedMode = WindowDragMode(rawValue: modeStr)
-      {
-        windowDragMode = parsedMode
-      }
-      if let returnPrev = params["returnToPreviousPanel"] as? Bool {
-        returnToPreviousPanel = returnPrev
-      }
+      applyOptions(from: params)
       updateDragEventTap()
       updatePointerMonitor()
       emitResponse(id: reqId, result: [
@@ -864,20 +863,45 @@ final class ProjectionCoordinator: @unchecked Sendable {
     startPermissionPolling(kind: kind)
   }
 
+  private func applyOptions(from params: [String: Any]) {
+    if let enabled = params["autoFocusOnHover"] as? Bool {
+      autoFocusOnHover = enabled
+    }
+    if let preview = params["previewEnabled"] as? Bool {
+      previewEnabled = preview
+    }
+    if let modeStr = params["windowDragMode"] as? String,
+       let parsedMode = WindowDragMode(rawValue: modeStr)
+    {
+      windowDragMode = parsedMode
+    }
+    if let returnPrev = params["returnToPreviousPanel"] as? Bool {
+      returnToPreviousPanel = returnPrev
+    }
+  }
+
   private func startPermissionPolling(kind: String = "accessibility") {
     permissionPollKind = kind
     permissionPollDeadline = Date().addingTimeInterval(60)
     guard permissionTimer == nil else { return }
+    var lastTrusted = AXIsProcessTrusted()
     let timer = DispatchSource.makeTimerSource(queue: axQueue)
     timer.schedule(deadline: .now() + .milliseconds(800), repeating: .milliseconds(800))
     timer.setEventHandler { [weak self] in
       guard let self else { return }
       let trusted = AXIsProcessTrusted()
+      let newlyTrusted = trusted && !lastTrusted
+      lastTrusted = trusted
       let screenGranted = CGPreflightScreenCaptureAccess()
       emitEvent("permissionStatus", params: self.currentPermissionPayload())
       if self.permissionPollKind == "screenRecording" {
-        if trusted && self.state == .permissionRequired {
-          self.transition(to: .idle)
+        if trusted {
+          if self.state == .permissionRequired {
+            self.transition(to: .idle)
+          }
+          if newlyTrusted && self.adoptRunningConfiguredApps() > 0 {
+            emitEvent("stateChanged", params: self.currentStatusPayload())
+          }
         }
         if screenGranted {
           self.stopPermissionPolling()
@@ -887,6 +911,9 @@ final class ProjectionCoordinator: @unchecked Sendable {
         self.stopPermissionPolling()
         if self.state == .permissionRequired {
           self.transition(to: .idle)
+        }
+        if self.adoptRunningConfiguredApps() > 0 {
+          emitEvent("stateChanged", params: self.currentStatusPayload())
         }
         return
       }
@@ -989,6 +1016,117 @@ final class ProjectionCoordinator: @unchecked Sendable {
     return NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId)
   }
 
+  private func handleSyncApps(reqId: Any?, params: [String: Any]) {
+    applyOptions(from: params)
+    updateDragEventTap()
+    updatePointerMonitor()
+
+    let rawApps = params["apps"] as? [[String: Any]] ?? []
+    var nextConfigured: [String: ConfiguredAppSpec] = [:]
+    for entry in rawApps {
+      guard let bundleId = (entry["bundleId"] as? String)?
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+        !bundleId.isEmpty
+      else { continue }
+      let explicitSid = (entry["sessionId"] as? String)?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      let sid = (explicitSid?.isEmpty == false) ? explicitSid! : "external-app:\(bundleId)"
+      let rawPath = (entry["appPath"] as? String)?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      let appPath = (rawPath?.isEmpty == false) ? rawPath : nil
+      nextConfigured[sid] = ConfiguredAppSpec(sessionId: sid, bundleId: bundleId, appPath: appPath)
+    }
+
+    releasedSessionIds = releasedSessionIds.intersection(Set(nextConfigured.keys))
+
+    var prunedAny = false
+    for sid in Array(managedSessions.keys) {
+      guard let spec = nextConfigured[sid] else {
+        cleanupSessionObserver(sid)
+        managedSessions.removeValue(forKey: sid)
+        if pendingSpaceResumeSessionId == sid {
+          pendingSpaceResumeSessionId = nil
+          differentSpace = false
+        }
+        prunedAny = true
+        if sid == activeSessionId {
+          pendingSyncWork?.cancel()
+          pendingSnapBackWork?.cancel()
+          pendingMoveHostSettleWork?.cancel()
+          cancelConjoinedLift()
+          stopDragEventTap()
+          stopPointerMonitor()
+          activeSessionId = nil
+          lastWrittenFrame = nil
+          state = managedSessions.isEmpty ? .idle : .detached
+        }
+        continue
+      }
+      managedSessions[sid]?.appPath = spec.appPath
+    }
+
+    configuredApps = nextConfigured
+    if managedSessions.isEmpty {
+      cancelSpaceChecks()
+    }
+
+    let hintPid = (params["dshPid"] as? NSNumber).map { pid_t($0.int32Value) }
+    _ = ensureDshWindowBound(hintPid: hintPid)
+    if lastFrontmostPid == nil {
+      lastFrontmostPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    }
+
+    let adoptedCount = adoptRunningConfiguredApps()
+    if adoptedCount > 0 || prunedAny {
+      emitEvent("stateChanged", params: currentStatusPayload())
+    }
+    emitResponse(id: reqId, result: currentStatusPayload())
+  }
+
+  private func adoptExistingWindow(for spec: ConfiguredAppSpec) -> ManagedSession? {
+    guard AXIsProcessTrusted(),
+          managedSessions[spec.sessionId] == nil,
+          !releasedSessionIds.contains(spec.sessionId)
+    else { return nil }
+
+    guard let targetApp = NSRunningApplication.runningApplications(withBundleIdentifier: spec.bundleId)
+      .first(where: { !$0.isTerminated })
+    else { return nil }
+
+    let pid = targetApp.processIdentifier
+    let targetAx = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(targetAx, kAxTimeoutSeconds)
+
+    let strictStandard = (spec.bundleId == kDefaultTargetBundleId)
+    guard let boundWindow = pickMainWindow(for: pid, appElement: targetAx, strictStandardOnly: strictStandard)
+    else { return nil }
+
+    let isMinimized = (axBool(boundWindow, kAXMinimizedAttribute as CFString) == true)
+    return createAndRegisterSession(
+      sessionId: spec.sessionId,
+      bundleId: spec.bundleId,
+      appPath: spec.appPath,
+      pid: pid,
+      appElement: targetAx,
+      window: boundWindow,
+      hidden: targetApp.isHidden,
+      minimized: isMinimized
+    )
+  }
+
+  @discardableResult
+  private func adoptRunningConfiguredApps() -> Int {
+    guard AXIsProcessTrusted() else { return 0 }
+    var adopted = 0
+    for sid in configuredApps.keys.sorted() {
+      guard let spec = configuredApps[sid] else { continue }
+      if adoptExistingWindow(for: spec) != nil {
+        adopted += 1
+      }
+    }
+    return adopted
+  }
+
   private func handleAttach(reqId: Any?, params: [String: Any]) {
     guard AXIsProcessTrusted() else {
       transition(to: .permissionRequired)
@@ -1003,26 +1141,16 @@ final class ProjectionCoordinator: @unchecked Sendable {
     pendingSnapBackWork?.cancel()
     pendingMoveHostSettleWork?.cancel()
 
-    if let hover = params["autoFocusOnHover"] as? Bool {
-      autoFocusOnHover = hover
-    }
-    if let preview = params["previewEnabled"] as? Bool {
-      previewEnabled = preview
-    }
-    if let modeStr = params["windowDragMode"] as? String,
-       let parsedMode = WindowDragMode(rawValue: modeStr)
-    {
-      windowDragMode = parsedMode
-    }
-    if let returnPrev = params["returnToPreviousPanel"] as? Bool {
-      returnToPreviousPanel = returnPrev
-    }
+    applyOptions(from: params)
 
     let bundleId = (params["bundleId"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? kDefaultTargetBundleId
     let appPath = (params["appPath"] as? String).flatMap { $0.isEmpty ? nil : $0 }
     let reqSid = (params["sessionId"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "external-app:\(bundleId)"
     let autoFocus = params["autoFocus"] as? Bool ?? true
     let initialPath = params["initialPath"] as? String
+
+    releasedSessionIds.remove(reqSid)
+    configuredApps[reqSid] = ConfiguredAppSpec(sessionId: reqSid, bundleId: bundleId, appPath: appPath)
 
     if let rect = parseSlotRect(params["rect"] as? [String: Any]) {
       latestSlotRect = rect
@@ -1061,6 +1189,11 @@ final class ProjectionCoordinator: @unchecked Sendable {
       pendingSpaceResumeSessionId = nil
 
       if isConjoinedLiftActive(for: reqSid) {
+        if case .awaitingTargetRefocus = conjoinedLiftPhase, lastWrittenFrame == nil, latestSlotRect != nil {
+          syncTargetFrame(force: true)
+          hoverCooldownUntil = .now() + .milliseconds(220)
+          refreshHoverBackArming()
+        }
         updateDragEventTap()
         updatePointerMonitor()
         emitEvent("stateChanged", params: currentStatusPayload())
@@ -1083,8 +1216,12 @@ final class ProjectionCoordinator: @unchecked Sendable {
 
       let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
       if state == .liveAttached, frontPid == existing.pid, isDshDirectlyBehindTarget(for: existing) {
-        if windowDragMode != .free {
-          syncTargetFrame(force: false)
+        let needsInitialAlign = (lastWrittenFrame == nil)
+        if windowDragMode != .free || needsInitialAlign {
+          syncTargetFrame(force: needsInitialAlign)
+          if needsInitialAlign {
+            hoverCooldownUntil = .now() + .milliseconds(220)
+          }
         }
         refreshHoverBackArming()
         updateDragEventTap()
@@ -1290,7 +1427,9 @@ final class ProjectionCoordinator: @unchecked Sendable {
     appPath: String?,
     pid: pid_t,
     appElement: AXUIElement,
-    window: AXUIElement
+    window: AXUIElement,
+    hidden: Bool = false,
+    minimized: Bool = false
   ) -> ManagedSession {
     cleanupSessionObserver(sid)
     let wid = cgWindowIdForAXWindow(window, pid: pid)
@@ -1307,8 +1446,8 @@ final class ProjectionCoordinator: @unchecked Sendable {
       windowId: wid,
       movable: movable,
       resizable: resizable,
-      hidden: false,
-      minimized: false,
+      hidden: hidden,
+      minimized: minimized,
       observer: obs,
       lastTargetBounds: axFrame(window)
     )
@@ -2040,7 +2179,10 @@ final class ProjectionCoordinator: @unchecked Sendable {
   }
 
   private func handleDetach(reqId: Any?, params: [String: Any]) {
+    pendingDeferredAdoptWork?.cancel()
+    pendingDeferredAdoptWork = nil
     if let reqSid = params["sessionId"] as? String, !reqSid.isEmpty {
+      releasedSessionIds.insert(reqSid)
       cleanupSessionObserver(reqSid)
       let removed = managedSessions.removeValue(forKey: reqSid)
       if pendingSpaceResumeSessionId == reqSid {
@@ -2087,6 +2229,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
     stopPointerMonitor()
     cleanupObservers()
     managedSessions.removeAll()
+    releasedSessionIds.removeAll()
     activeSessionId = nil
     pendingSpaceResumeSessionId = nil
     differentSpace = false
@@ -2570,7 +2713,9 @@ final class ProjectionCoordinator: @unchecked Sendable {
   private func handleApplicationActivated(pid: pid_t) {
     let previousPid = lastFrontmostPid
     lastFrontmostPid = pid
-    guard !managedSessions.isEmpty, ensureDshWindowBound(hintPid: dshPid) else { return }
+    pendingDeferredAdoptWork?.cancel()
+    pendingDeferredAdoptWork = nil
+    guard (!managedSessions.isEmpty || !configuredApps.isEmpty), ensureDshWindowBound(hintPid: dshPid) else { return }
 
     // Two-phase handshake notifications must be checked before normal activation routing.
     if pid == dshPid,
@@ -2600,6 +2745,33 @@ final class ProjectionCoordinator: @unchecked Sendable {
       matchedSession = active
     } else {
       matchedSession = managedSessions.values.first { $0.pid == pid && axFrame($0.window) != nil }
+    }
+
+    if matchedSession == nil && pid != dshPid && AXIsProcessTrusted(),
+       let bundleId = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
+       let spec = configuredApps.values.first(where: {
+         $0.bundleId == bundleId
+           && !releasedSessionIds.contains($0.sessionId)
+           && managedSessions[$0.sessionId] == nil
+       })
+    {
+      if let adopted = adoptExistingWindow(for: spec) {
+        matchedSession = adopted
+      } else {
+        let work = DispatchWorkItem { [weak self] in
+          guard let self else { return }
+          self.pendingDeferredAdoptWork = nil
+          guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                self.configuredApps[spec.sessionId] != nil,
+                !self.releasedSessionIds.contains(spec.sessionId),
+                self.managedSessions[spec.sessionId] == nil,
+                self.adoptExistingWindow(for: spec) != nil
+          else { return }
+          self.handleApplicationActivated(pid: pid)
+        }
+        pendingDeferredAdoptWork = work
+        axQueue.asyncAfter(deadline: .now() + .milliseconds(300), execute: work)
+      }
     }
 
     if pid != dshPid && matchedSession == nil {

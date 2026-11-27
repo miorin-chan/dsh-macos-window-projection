@@ -1181,3 +1181,100 @@ test('suspends DSH session focus on liveAttached external app and restores on re
   runtimeStore.dispose()
   secondRuntime.dispose()
 })
+
+test('pushes configured apps on macOS startup and re-syncs roster changes into runtimeStore', async () => {
+  const storage = makeMemoryStorage()
+  const storageListeners = new Set<(event: { key: string | null }) => void>()
+  const prevWindow = (globalThis as unknown as { window: Record<string, unknown> }).window
+  const prevDoc = (globalThis as unknown as { document?: unknown }).document
+  prevWindow.addEventListener = (type: string, listener: (event: { key: string | null }) => void) => {
+    if (type === 'storage') storageListeners.add(listener)
+  }
+  prevWindow.removeEventListener = (type: string, listener: (event: { key: string | null }) => void) => {
+    if (type === 'storage') storageListeners.delete(listener)
+  }
+  ;(globalThis as unknown as { document: unknown }).document = {
+    documentElement: { dataset: { platform: 'darwin' } },
+  }
+
+  try {
+    const syncCalls: { apps: readonly { sessionId: string; bundleId: string; appPath?: string }[] }[] = []
+    const { ctx, effects } = fakeContext('zh')
+    const runtimeStore = plugin.__test.createProjectionRuntimeStore()
+    const fakeApi = {
+      status: async () => ({
+        supported: true,
+        platform: 'darwin',
+        state: 'idle',
+        permissions: { accessibility: true, screenRecording: false },
+        dshPid: 1000,
+        dshWindowFound: true,
+        session: null,
+        managedSessionIds: [],
+        activationRequest: null,
+        hostFocusRequest: null,
+        minSize: null,
+        previewFrame: null,
+        lastError: null,
+      }),
+      subscribe: () => () => {},
+      requestPermissions: async () => ({}),
+      setOptions: async () => ({ ok: true }),
+      detach: async () => ({}),
+      resolveApp: async () => ({ found: false, query: 'Finder' }),
+      syncApps: async (input: { apps: readonly { sessionId: string; bundleId: string; appPath?: string }[] }) => {
+        syncCalls.push(input)
+        return {
+          supported: true,
+          platform: 'darwin',
+          state: 'idle',
+          permissions: { accessibility: true, screenRecording: false },
+          dshPid: 1000,
+          dshWindowFound: true,
+          session: null,
+          managedSessionIds: input.apps.map((app) => app.sessionId),
+          minSize: null,
+          previewFrame: null,
+          lastError: null,
+        }
+      },
+    }
+
+    plugin.apply(ctx, { storage, api: fakeApi, runtimeStore })
+    await Promise.resolve()
+
+    // Startup syncs the default Finder entry and makes pre-existing open windows releasable right away.
+    assert.equal(syncCalls.length, 1)
+    assert.deepEqual(syncCalls[0]?.apps.map((a) => a.bundleId), ['com.apple.finder'])
+    assert.equal(plugin.__test.canReleasePanel(runtimeStore.getSnapshot(), 'external-app:com.apple.finder'), true)
+
+    // Adding an app via storage sync pushes the updated roster automatically.
+    const externalStore = plugin.__test.createAppStore(storage)
+    externalStore.add({
+      id: 'com.apple.calculator',
+      query: 'Calculator',
+      displayName: 'Calculator',
+      bundleId: 'com.apple.calculator',
+      appPath: '/System/Applications/Calculator.app',
+    })
+    for (const listener of storageListeners) {
+      listener({ key: plugin.__test.APPS_STORAGE_KEY })
+    }
+    await Promise.resolve()
+
+    assert.equal(syncCalls.length, 2)
+    assert.deepEqual(syncCalls[1]?.apps.map((a) => a.bundleId), ['com.apple.finder', 'com.apple.calculator'])
+    assert.equal(plugin.__test.canReleasePanel(runtimeStore.getSnapshot(), 'external-app:com.apple.calculator'), true)
+
+    for (const effect of effects) effect.dispose()
+    runtimeStore.dispose()
+  } finally {
+    delete prevWindow.addEventListener
+    delete prevWindow.removeEventListener
+    if (prevDoc === undefined) {
+      delete (globalThis as unknown as { document?: unknown }).document
+    } else {
+      ;(globalThis as unknown as { document?: unknown }).document = prevDoc
+    }
+  }
+})

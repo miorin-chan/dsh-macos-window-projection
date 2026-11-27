@@ -34,10 +34,12 @@ Disable it in **Plugins** to unload and detach cleanly.
 - Click any launcher to open or attach
   that app's window full-bleed inside DSH's main screen area (automatically yielding top clearance only
   while the left sidebar is collapsed).
-- Event-driven macOS workspace tracking keeps each unreleased app associated even when you switch between multiple apps
-  or return to chat/plugins: switching natively via `Cmd+Tab` / Dock / Mission Control back
-  to any managed app automatically raises DSH behind it and selects its DSH panel via a two-phase activation handshake,
-  while `Cmd+H` hide/unhide, window minimization, and Space changes pause and resume cleanly.
+- Event-driven macOS workspace tracking automatically recognizes already-open windows of configured apps
+  when DSH starts (and when configured apps are added or opened natively later, without auto-launching closed apps),
+  keeping each unreleased app associated even when you switch between multiple apps or return to chat/plugins:
+  switching natively via `Cmd+Tab` / Dock / Mission Control back to any managed app automatically raises DSH behind it
+  and selects its DSH panel via a two-phase activation handshake, while `Cmd+H` hide/unhide, window minimization,
+  and Space changes pause and resume cleanly (until you click **Release** `↗`).
 - While a projected app holds live native focus, DSH temporarily clears active session focus
   without unloading the session (so background turns still raise unread completion indicators),
   and restores it automatically when you return to Conversation.

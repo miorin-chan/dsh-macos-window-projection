@@ -266,6 +266,30 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
     }
 
     const sessionFocusBridge = createSessionFocusBridge(ctx as SessionFocusContext)
+    let disposed = false
+    let syncGeneration = 0
+
+    const syncConfiguredAppsToHost = () => {
+      if (disposed || !isDarwinDesktop() || typeof api.syncApps !== 'function') return
+      const gen = ++syncGeneration
+      const prefs = preferences.getSnapshot()
+      const apps = store.getSnapshot().map((app) => ({
+        sessionId: panelIdForBundleId(app.bundleId),
+        bundleId: app.bundleId,
+        appPath: app.appPath,
+      }))
+      void api.syncApps({
+        apps,
+        autoFocusOnHover: prefs.autoFocusOnHover,
+        previewEnabled: prefs.previewEnabled,
+        windowDragMode: prefs.windowDragMode,
+        returnToPreviousPanel: prefs.returnToPreviousPanel,
+      }).then((snap) => {
+        if (!disposed && gen === syncGeneration) {
+          runtimeStore.publish(snap)
+        }
+      }).catch(() => {})
+    }
 
     const syncSessionFocus = () => {
       const currentPanel = activePanelId()
@@ -312,6 +336,7 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
         mounted.set(app.bundleId, registerAppSlots(app, order))
       })
 
+      syncConfiguredAppsToHost()
       if (removedActive) {
         syncSessionFocus()
       }
@@ -398,6 +423,7 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
     }
 
     return () => {
+      disposed = true
       unsubscribe()
       unsubscribePanel()
       unsubscribeRuntime()

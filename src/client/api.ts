@@ -10,6 +10,7 @@ import type {
   ProjectionSnapshot,
   ResolveAppResponse,
   SlotRect,
+  SyncAppsRequest,
 } from '../lib/protocol.js'
 
 export interface WindowProjectionApi {
@@ -28,6 +29,7 @@ export interface WindowProjectionApi {
   detach(options?: boolean | { popOut?: boolean; sessionId?: string }): Promise<ProjectionSnapshot>
   requestPermissions(kind: PermissionActionRequest['kind']): Promise<ProjectionSnapshot>
   setOptions(options: ProjectionOptionsPatch): Promise<{ ok: true }>
+  syncApps?(input: SyncAppsRequest): Promise<ProjectionSnapshot>
   subscribe(onSnapshot: (snapshot: ProjectionSnapshot) => void): () => void
 }
 
@@ -123,6 +125,9 @@ export function createWindowProjectionApi(base = ''): WindowProjectionApi {
     },
     setOptions(options) {
       return post('/api/window-projection.options', { ...options })
+    },
+    syncApps(input) {
+      return post('/api/window-projection.sync-apps', { ...input })
     },
     subscribe(onSnapshot) {
       if (typeof EventSource !== 'function') return () => {}

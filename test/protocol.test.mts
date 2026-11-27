@@ -17,6 +17,7 @@ import {
   parseResolveAppRequest,
   parseSessionActionRequest,
   parseSlotRect,
+  parseSyncAppsRequest,
   parseUpdateRectRequest,
   shouldTerminateOnCleanup,
 } from '../lib/protocol.js'
@@ -200,4 +201,39 @@ test('request validators accept valid payloads and reject invalid inputs', () =>
   assert.equal(parseOptionsRequest({ windowDragMode: 'invalid' }), undefined)
   assert.equal(parseOptionsRequest({ returnToPreviousPanel: 'yes' }), undefined)
   assert.equal(parseOptionsRequest([]), undefined)
+
+  assert.deepEqual(
+    parseSyncAppsRequest({
+      apps: [
+        { bundleId: 'com.apple.finder', appPath: '/System/Library/CoreServices/Finder.app' },
+        { sessionId: 'external-app:com.apple.finder', bundleId: 'com.apple.finder' },
+        { sessionId: 'external-app:com.apple.calculator', bundleId: 'com.apple.calculator' },
+      ],
+      autoFocusOnHover: false,
+      windowDragMode: 'free',
+    }),
+    {
+      apps: [
+        {
+          sessionId: 'external-app:com.apple.finder',
+          bundleId: 'com.apple.finder',
+          appPath: '/System/Library/CoreServices/Finder.app',
+        },
+        {
+          sessionId: 'external-app:com.apple.calculator',
+          bundleId: 'com.apple.calculator',
+        },
+      ],
+      autoFocusOnHover: false,
+      windowDragMode: 'free',
+    },
+  )
+  assert.deepEqual(parseSyncAppsRequest({ apps: [] }), { apps: [] })
+  assert.equal(parseSyncAppsRequest({}), undefined)
+  assert.equal(parseSyncAppsRequest({ apps: 'not-array' }), undefined)
+  assert.equal(parseSyncAppsRequest({ apps: ['bad-item'] }), undefined)
+  assert.equal(parseSyncAppsRequest({ apps: [{ bundleId: '   ' }] }), undefined)
+  assert.equal(parseSyncAppsRequest({ apps: [{ bundleId: 'com.apple.finder', sessionId: '' }] }), undefined)
+  assert.equal(parseSyncAppsRequest({ apps: [{ bundleId: 'com.apple.finder', appPath: '   ' }] }), undefined)
+  assert.equal(parseSyncAppsRequest({ apps: [], windowDragMode: 'invalid' }), undefined)
 })

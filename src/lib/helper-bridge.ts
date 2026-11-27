@@ -25,6 +25,7 @@ import {
   type ProjectionState,
   type ResolveAppResponse,
   type SessionActionRequest,
+  type SyncAppsRequest,
   type UpdateRectRequest,
   type WindowDragMode,
 } from './protocol.js'
@@ -218,6 +219,39 @@ export class HelperBridge {
       returnToPreviousPanel: this.returnToPreviousPanel,
     })
     return { ok: true }
+  }
+
+  /** Push the configured external app list and adopt any already-open windows passively. */
+  async syncApps(input: SyncAppsRequest): Promise<ProjectionSnapshot> {
+    if (typeof input.autoFocusOnHover === 'boolean') {
+      this.autoFocusOnHover = input.autoFocusOnHover
+    }
+    if (typeof input.previewEnabled === 'boolean') {
+      this.previewEnabled = input.previewEnabled
+    }
+    if (input.windowDragMode !== undefined) {
+      this.windowDragMode = input.windowDragMode
+    }
+    if (typeof input.returnToPreviousPanel === 'boolean') {
+      this.returnToPreviousPanel = input.returnToPreviousPanel
+    }
+    if (!this.previewEnabled && this.snapshot.previewFrame !== null) {
+      this.snapshot = { ...this.snapshot, previewFrame: null }
+      this.publish()
+    }
+    if (this.platform !== 'darwin') {
+      return this.snapshot
+    }
+    const result = await this.request('syncApps', {
+      dshPid: this.dshPid,
+      apps: input.apps,
+      autoFocusOnHover: this.autoFocusOnHover,
+      previewEnabled: this.previewEnabled,
+      windowDragMode: this.windowDragMode,
+      returnToPreviousPanel: this.returnToPreviousPanel,
+    }, 8000)
+    this.applyStatusPayload(result)
+    return this.snapshot
   }
 
   /** Update the DOM placeholder viewport rect for the active bound window. */
