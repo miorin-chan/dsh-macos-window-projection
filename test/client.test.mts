@@ -36,6 +36,13 @@ let registration: {
         registerActiveActions(actions: { sessionId: string; appName: string; realign: () => Promise<void>; popOut: () => Promise<void> }): () => void
         dispose(): void
       }
+      createSessionFocusBridge: (ctx: unknown) => {
+        suspendIfNeeded(): boolean
+        restoreIfNeeded(options?: { readonly revealConversation?: boolean }): boolean
+        getSuspendedSessionId(): string | null
+        dispose(): void
+      }
+      KEEP_ALIVE_SOURCE: string
       canReleasePanel: (snapshot: unknown, sessionId: string) => boolean
       statusToneForPanel: (snapshot: unknown, sessionId: string, active: boolean) => string | null
     }
@@ -99,7 +106,13 @@ function makeMemoryStorage(): Storage {
   }
 }
 
-function fakeContext(localeCode: 'zh' | 'en' = 'zh', options?: { rejectPanels?: ReadonlySet<string> }) {
+function fakeContext(
+  localeCode: 'zh' | 'en' = 'zh',
+  options?: {
+    rejectPanels?: ReadonlySet<string>
+    services?: Readonly<Record<string, unknown>>
+  },
+) {
   const effects: { label?: string; dispose: () => void }[] = []
   const locales = new Map<string, Record<string, Record<string, string>>>()
   const slots = new Map<string, { options: Record<string, unknown>; component: unknown }[]>()
@@ -114,6 +127,7 @@ function fakeContext(localeCode: 'zh' | 'en' = 'zh', options?: { rejectPanels?: 
   }
 
   const ctx = {
+    ...(options?.services !== undefined ? { get: (name: string) => options.services?.[name] } : {}),
     effect(install: () => () => void, label?: string) {
       const dispose = install()
       effects.push({ label, dispose })
@@ -745,4 +759,425 @@ test('returns to previous non-external DSH panel on hostFocusRequest when toggle
     delete prevWindow.addEventListener
     delete prevWindow.removeEventListener
   }
+})
+
+function createFakeSessionEnv(options?: {
+  initialSessionId?: string
+  selectPanel?: (id: string | null) => void
+  subagentAddresses?: Readonly<Record<string, unknown>>
+}) {
+  const counts = new Map<string, Map<string, number>>()
+  const retiredIds: string[] = []
+  const retainCalls: { target: unknown; source: string }[] = []
+  const openSessionCalls: unknown[] = []
+  const sessionIds = new Set<string>(['session-1', 'session-2', ...(options?.initialSessionId ? [options.initialSessionId] : [])])
+  const archivedSessionIds: string[] = []
+  const sessionListeners = new Set<() => void>()
+  const workspaceListeners = new Set<() => void>()
+
+  const retainedByRecord = (id: string): Record<string, number> => {
+    const map = counts.get(id)
+    if (!map) return {}
+    const out: Record<string, number> = {}
+    for (const [source, count] of map.entries()) {
+      if (count > 0) out[source] = count
+    }
+    return out
+  }
+
+  const totalCount = (id: string): number => {
+    let sum = 0
+    for (const count of counts.get(id)?.values() ?? []) {
+      sum += count
+    }
+    return sum
+  }
+
+  const buildSessionsSnapshot = () => {
+    const byId: Record<string, { id: string; retainedBy: Record<string, number> }> = {}
+    for (const id of sessionIds) {
+      byId[id] = { id, retainedBy: retainedByRecord(id) }
+    }
+    return { byId }
+  }
+
+  const notifySessions = () => {
+    for (const listener of sessionListeners) listener()
+  }
+
+  const notifyWorkspaces = () => {
+    for (const listener of workspaceListeners) listener()
+  }
+
+  const targetSessionId = (target: unknown): string => {
+    if (typeof target === 'string') return target
+    if (typeof target === 'object' && target !== null && 'subagentId' in target) {
+      const subId = (target as { subagentId: unknown }).subagentId
+      if (typeof subId === 'string') return subId
+    }
+    throw new Error(`Unsupported target: ${String(target)}`)
+  }
+
+  const sessions = {
+    list: {
+      getSnapshot: buildSessionsSnapshot,
+      subscribe(listener: () => void) {
+        sessionListeners.add(listener)
+        return () => {
+          sessionListeners.delete(listener)
+        }
+      },
+    },
+    retain(target: unknown, { source }: { readonly source: string }) {
+      const id = targetSessionId(target)
+      sessionIds.add(id)
+      retainCalls.push({ target, source })
+      let map = counts.get(id)
+      if (!map) {
+        map = new Map<string, number>()
+        counts.set(id, map)
+      }
+      map.set(source, (map.get(source) ?? 0) + 1)
+      let released = false
+      const ref = {
+        sessionId: id,
+        release() {
+          if (released) return
+          released = true
+          const cur = map.get(source) ?? 0
+          if (cur <= 1) map.delete(source)
+          else map.set(source, cur - 1)
+          if (totalCount(id) === 0) {
+            retiredIds.push(id)
+          }
+          notifySessions()
+        },
+      }
+      notifySessions()
+      return ref
+    },
+    ...(options?.subagentAddresses !== undefined
+      ? { subagentAddress: (id: string) => options.subagentAddresses?.[id] }
+      : {}),
+  }
+
+  const workspaces = {
+    list: {
+      getSnapshot: () => ({ archivedSessionIds: [...archivedSessionIds] }),
+      subscribe(listener: () => void) {
+        workspaceListeners.add(listener)
+        return () => {
+          workspaceListeners.delete(listener)
+        }
+      },
+    },
+  }
+
+  const uiWorkspace: {
+    mainReference: { readonly sessionId: string; release(): void } | undefined
+    openSession(target: unknown): void
+  } = {
+    mainReference: undefined,
+    openSession(target: unknown) {
+      openSessionCalls.push(target)
+      const next = sessions.retain(target, { source: 'mainView' })
+      const prev = uiWorkspace.mainReference
+      uiWorkspace.mainReference = next
+      prev?.release()
+      options?.selectPanel?.(null)
+    },
+  }
+
+  if (options?.initialSessionId !== undefined) {
+    uiWorkspace.mainReference = sessions.retain(options.initialSessionId, { source: 'mainView' })
+  }
+
+  return {
+    services: { uiWorkspace, sessions, workspaces },
+    uiWorkspace,
+    sessions,
+    workspaces,
+    retiredIds,
+    retainCalls,
+    openSessionCalls,
+    retainedByRecord,
+    totalCount,
+    archiveSession(id: string) {
+      if (!archivedSessionIds.includes(id)) {
+        archivedSessionIds.push(id)
+      }
+      if (uiWorkspace.mainReference?.sessionId === id) {
+        const prev = uiWorkspace.mainReference
+        uiWorkspace.mainReference = undefined
+        prev.release()
+      }
+      notifyWorkspaces()
+    },
+    deleteSession(id: string) {
+      sessionIds.delete(id)
+      notifySessions()
+    },
+  }
+}
+
+test('sessionFocusBridge suspends mainView while keeping session retained and handles invalidations safely', () => {
+  const addr = { parentSessionId: 'session-1', subagentId: 'sub-1' }
+  const env = createFakeSessionEnv({
+    initialSessionId: 'session-1',
+    subagentAddresses: { 'sub-1': addr },
+  })
+  const bridge = plugin.__test.createSessionFocusBridge({
+    get: (name: string) => (env.services as Record<string, unknown>)[name],
+  })
+
+  // Suspending clears mainView without ever dropping referenceCount to 0.
+  assert.equal(bridge.suspendIfNeeded(), true)
+  assert.equal(env.uiWorkspace.mainReference, undefined)
+  assert.equal(bridge.getSuspendedSessionId(), 'session-1')
+  assert.deepEqual(env.retainedByRecord('session-1'), { [plugin.__test.KEEP_ALIVE_SOURCE]: 1 })
+  assert.equal(env.totalCount('session-1'), 1)
+  assert.deepEqual(env.retiredIds, [])
+
+  // Idempotent while already suspended.
+  assert.equal(bridge.suspendIfNeeded(), false)
+
+  // Restoring reveals Conversation via openSession and releases keep-alive after mainView is held.
+  assert.equal(bridge.restoreIfNeeded({ revealConversation: true }), true)
+  assert.equal(bridge.getSuspendedSessionId(), null)
+  assert.deepEqual(env.openSessionCalls, ['session-1'])
+  assert.equal(env.uiWorkspace.mainReference?.sessionId, 'session-1')
+  assert.deepEqual(env.retainedByRecord('session-1'), { mainView: 1 })
+  assert.deepEqual(env.retiredIds, [])
+
+  // Preserves subagent address target across suspend/restore.
+  env.uiWorkspace.openSession(addr)
+  assert.equal(env.uiWorkspace.mainReference?.sessionId, 'sub-1')
+  assert.equal(bridge.suspendIfNeeded(), true)
+  assert.deepEqual(env.retainedByRecord('sub-1'), { [plugin.__test.KEEP_ALIVE_SOURCE]: 1 })
+  assert.equal(bridge.restoreIfNeeded({ revealConversation: false }), true)
+  assert.equal(env.openSessionCalls.length, 2) // revealConversation: false must not call openSession
+  assert.equal(env.uiWorkspace.mainReference?.sessionId, 'sub-1')
+  assert.deepEqual(env.retainedByRecord('sub-1'), { mainView: 1 })
+
+  // Switching explicitly to another session while suspended drops keep-alive without overwriting the new session.
+  env.uiWorkspace.openSession('session-1')
+  assert.equal(bridge.suspendIfNeeded(), true)
+  env.uiWorkspace.openSession('session-2')
+  assert.equal(bridge.getSuspendedSessionId(), null)
+  assert.deepEqual(env.retainedByRecord('session-1'), {})
+  assert.equal(env.uiWorkspace.mainReference?.sessionId, 'session-2')
+  assert.equal(bridge.restoreIfNeeded({ revealConversation: true }), false)
+
+  // Archiving or deleting the suspended session drops keep-alive and does not reopen it.
+  env.uiWorkspace.openSession('session-1')
+  assert.equal(bridge.suspendIfNeeded(), true)
+  env.archiveSession('session-1')
+  assert.equal(bridge.getSuspendedSessionId(), null)
+  assert.equal(bridge.restoreIfNeeded({ revealConversation: true }), false)
+  assert.equal(env.uiWorkspace.mainReference, undefined)
+
+  env.uiWorkspace.openSession('session-2')
+  assert.equal(bridge.suspendIfNeeded(), true)
+  env.deleteSession('session-2')
+  assert.equal(bridge.getSuspendedSessionId(), null)
+  assert.equal(bridge.restoreIfNeeded({ revealConversation: true }), false)
+  bridge.dispose()
+
+  // Incompatible read-only uiWorkspace must fail closed without releasing mainRef or keeping stale keep-alive.
+  const incompatibleEnv = createFakeSessionEnv({ initialSessionId: 'session-1' })
+  let storedMain = incompatibleEnv.uiWorkspace.mainReference
+  const readonlyUiWorkspace = {
+    get mainReference() {
+      return storedMain
+    },
+    set mainReference(_val: unknown) {
+      throw new Error('readonly')
+    },
+    openSession: incompatibleEnv.uiWorkspace.openSession.bind(incompatibleEnv.uiWorkspace),
+  }
+  const origWarn = console.warn
+  const warnings: unknown[] = []
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args)
+  }
+  try {
+    const safeBridge = plugin.__test.createSessionFocusBridge({
+      get: (name: string) => (name === 'uiWorkspace' ? readonlyUiWorkspace : (incompatibleEnv.services as Record<string, unknown>)[name]),
+    })
+    assert.equal(safeBridge.suspendIfNeeded(), false)
+    assert.equal(safeBridge.suspendIfNeeded(), false)
+    assert.equal(warnings.length, 1) // warns at most once
+    assert.equal(storedMain?.sessionId, 'session-1')
+    assert.deepEqual(incompatibleEnv.retainedByRecord('session-1'), { mainView: 1 })
+    storedMain = undefined
+    safeBridge.dispose()
+  } finally {
+    console.warn = origWarn
+  }
+})
+
+test('suspends DSH session focus on liveAttached external app and restores on return to conversation or unload', () => {
+  const storage = makeMemoryStorage()
+  const appStore = plugin.__test.createAppStore(storage)
+  appStore.add({
+    id: 'com.apple.calculator',
+    query: 'Calculator',
+    displayName: 'Calculator',
+    bundleId: 'com.apple.calculator',
+    appPath: '/System/Applications/Calculator.app',
+  })
+
+  let contextSelectPanel: ((id: string | null) => void) | undefined
+  const env = createFakeSessionEnv({
+    initialSessionId: 'session-1',
+    selectPanel: (id) => contextSelectPanel?.(id),
+  })
+  const { ctx, effects, setActivePanel, getActivePanel } = fakeContext('zh', { services: env.services })
+  contextSelectPanel = ctx.layout.selectPanel.bind(ctx.layout)
+  const runtimeStore = plugin.__test.createProjectionRuntimeStore()
+  const fakeApi = {
+    status: async () => ({
+      supported: true,
+      platform: 'darwin',
+      state: 'idle',
+      permissions: { accessibility: true, screenRecording: false },
+      dshPid: 1000,
+      dshWindowFound: true,
+      session: null,
+      managedSessionIds: [],
+      activationRequest: null,
+      hostFocusRequest: null,
+      minSize: null,
+      previewFrame: null,
+      lastError: null,
+    }),
+    subscribe: () => () => {},
+    requestPermissions: async () => ({}),
+    setOptions: async () => ({ ok: true }),
+    detach: async () => ({}),
+    resolveApp: async () => ({ found: false, query: 'Finder' }),
+  }
+
+  plugin.apply(ctx, { storage, api: fakeApi, runtimeStore })
+
+  const finderSession = {
+    sessionId: 'external-app:com.apple.finder',
+    bundleId: 'com.apple.finder',
+    pid: 770,
+    cgWindowId: 42,
+    ownership: 'attached',
+    capability: { movable: true, resizable: true },
+  }
+  const calcSession = {
+    sessionId: 'external-app:com.apple.calculator',
+    bundleId: 'com.apple.calculator',
+    pid: 771,
+    cgWindowId: 43,
+    ownership: 'attached',
+    capability: { movable: true, resizable: true },
+  }
+  const baseSnap = {
+    supported: true,
+    platform: 'darwin',
+    permissions: { accessibility: true, screenRecording: false },
+    dshPid: 1000,
+    dshWindowFound: true,
+    minSize: null,
+    previewFrame: null,
+    lastError: null,
+  }
+
+  // Navigating to Finder while still attaching / hostActive keeps session-1 focused under mainView.
+  setActivePanel('external-app:com.apple.finder')
+  runtimeStore.publish({
+    ...baseSnap,
+    state: 'attaching',
+    session: finderSession,
+    managedSessionIds: [finderSession.sessionId],
+  })
+  assert.equal(env.uiWorkspace.mainReference?.sessionId, 'session-1')
+  assert.deepEqual(env.retainedByRecord('session-1'), { mainView: 1 })
+
+  // Once Finder reaches liveAttached, mainView drops to 0 while session-1 remains retained in memory.
+  runtimeStore.publish({
+    ...baseSnap,
+    state: 'liveAttached',
+    session: finderSession,
+    managedSessionIds: [finderSession.sessionId],
+  })
+  assert.equal(env.uiWorkspace.mainReference, undefined)
+  assert.deepEqual(env.retainedByRecord('session-1'), { [plugin.__test.KEEP_ALIVE_SOURCE]: 1 })
+
+  // Switching to hostActive (e.g. hover sidebar or 3rd-party app) or another external app keeps session-1 unfocused.
+  runtimeStore.publish({
+    ...baseSnap,
+    state: 'hostActive',
+    session: finderSession,
+    managedSessionIds: [finderSession.sessionId],
+  })
+  setActivePanel('external-app:com.apple.calculator')
+  runtimeStore.publish({
+    ...baseSnap,
+    state: 'liveAttached',
+    session: calcSession,
+    managedSessionIds: [finderSession.sessionId, calcSession.sessionId],
+  })
+  assert.equal(env.uiWorkspace.mainReference, undefined)
+  assert.deepEqual(env.retainedByRecord('session-1'), { [plugin.__test.KEEP_ALIVE_SOURCE]: 1 })
+
+  // Returning to Conversation (null) restores session-1's mainView cleanly without retirement.
+  setActivePanel(null)
+  assert.equal(env.uiWorkspace.mainReference?.sessionId, 'session-1')
+  assert.deepEqual(env.retainedByRecord('session-1'), { mainView: 1 })
+  assert.deepEqual(env.retiredIds, [])
+
+  // Works automatically with returnToPreviousPanel + hostFocusRequest too.
+  storage.setItem(plugin.__test.PREFERENCES_STORAGE_KEY, JSON.stringify({ returnToPreviousPanel: true }))
+  const secondRuntime = plugin.__test.createProjectionRuntimeStore()
+  const secondEnv = createFakeSessionEnv({
+    initialSessionId: 'session-1',
+    selectPanel: (id) => secondCtx.ctx.layout.selectPanel(id),
+  })
+  const secondCtx = fakeContext('zh', { services: secondEnv.services })
+  plugin.apply(secondCtx.ctx, { storage, api: fakeApi, runtimeStore: secondRuntime })
+
+  secondCtx.setActivePanel('external-app:com.apple.finder')
+  secondRuntime.publish({
+    ...baseSnap,
+    state: 'liveAttached',
+    session: finderSession,
+    managedSessionIds: [finderSession.sessionId],
+  })
+  assert.equal(secondEnv.uiWorkspace.mainReference, undefined)
+
+  secondRuntime.publish({
+    ...baseSnap,
+    state: 'hostActive',
+    session: finderSession,
+    managedSessionIds: [finderSession.sessionId],
+    hostFocusRequest: { sessionId: finderSession.sessionId, seq: 1 },
+  })
+  assert.equal(secondCtx.getActivePanel(), null)
+  assert.equal(secondEnv.uiWorkspace.mainReference?.sessionId, 'session-1')
+  assert.deepEqual(secondEnv.retainedByRecord('session-1'), { mainView: 1 })
+
+  // Disposing plugin while user is on 'plugins' restores mainReference without leaving 'plugins'.
+  secondCtx.setActivePanel('external-app:com.apple.finder')
+  secondRuntime.publish({
+    ...baseSnap,
+    state: 'liveAttached',
+    session: finderSession,
+    managedSessionIds: [finderSession.sessionId],
+  })
+  secondCtx.setActivePanel('plugins')
+  assert.equal(secondEnv.uiWorkspace.mainReference, undefined)
+  for (const effect of secondCtx.effects) effect.dispose()
+  assert.equal(secondCtx.getActivePanel(), 'plugins')
+  assert.equal(secondEnv.uiWorkspace.mainReference?.sessionId, 'session-1')
+  assert.deepEqual(secondEnv.retainedByRecord('session-1'), { mainView: 1 })
+
+  for (const effect of effects) effect.dispose()
+  assert.equal(getActivePanel(), null)
+  runtimeStore.dispose()
+  secondRuntime.dispose()
 })

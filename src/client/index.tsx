@@ -32,6 +32,11 @@ import {
   statusToneForPanel,
   type ProjectionRuntimeStore,
 } from './runtime-store.js'
+import {
+  createSessionFocusBridge,
+  KEEP_ALIVE_SOURCE,
+  type SessionFocusContext,
+} from './session-focus-bridge.js'
 import { SidebarPanelActions } from './SidebarPanelActions.js'
 
 const SIDEBAR_RELEASE_STYLES = `
@@ -260,13 +265,30 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
       }
     }
 
+    const sessionFocusBridge = createSessionFocusBridge(ctx as SessionFocusContext)
+
+    const syncSessionFocus = () => {
+      const currentPanel = activePanelId()
+      if (currentPanel === null) {
+        sessionFocusBridge.restoreIfNeeded({ revealConversation: true })
+        return
+      }
+      if (!isExternalAppPanelId(currentPanel)) return
+      const snap = runtimeStore.getSnapshot()
+      if (snap !== null && snap.supported && snap.state === 'liveAttached' && snap.session?.sessionId === currentPanel) {
+        sessionFocusBridge.suspendIfNeeded()
+      }
+    }
+
     const reconcile = () => {
       const apps = store.getSnapshot()
       const desiredIds = new Set(apps.map((app) => app.bundleId))
+      let removedActive = false
 
       for (const [bundleId, existing] of mounted.entries()) {
         if (!desiredIds.has(bundleId)) {
           if (activePanelId() === existing.panelId) {
+            removedActive = true
             try {
               ctx.layout.selectPanel(null)
             } catch {
@@ -289,6 +311,10 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
         }
         mounted.set(app.bundleId, registerAppSlots(app, order))
       })
+
+      if (removedActive) {
+        syncSessionFocus()
+      }
     }
 
     const initialPanel = activePanelId()
@@ -317,12 +343,16 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
     }
 
     reconcile()
+    syncSessionFocus()
     const unsubscribe = store.subscribe(reconcile)
     if (isDarwinDesktop()) {
       runtimeStore.ensureSubscribed(api)
     }
     const unsubscribePanel = typeof ctx.layout.panelInfo?.subscribe === 'function'
-      ? ctx.layout.panelInfo.subscribe(recordHostPanel)
+      ? ctx.layout.panelInfo.subscribe(() => {
+        recordHostPanel()
+        syncSessionFocus()
+      })
       : () => {}
     let lastActivationSeq = runtimeStore.getSnapshot()?.activationRequest?.seq ?? 0
     let lastHostFocusSeq = runtimeStore.getSnapshot()?.hostFocusRequest?.seq ?? 0
@@ -349,6 +379,8 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
           selectHostPanelSafely(lastHostPanelId)
         }
       }
+
+      syncSessionFocus()
     })
 
     // Hydrate the seeded default Finder entry with its localized name & macOS icon once.
@@ -380,6 +412,8 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
         entry.dispose()
       }
       mounted.clear()
+      sessionFocusBridge.restoreIfNeeded({ revealConversation: activePanelId() === null })
+      sessionFocusBridge.dispose()
     }
   }, `${NS}: dynamic app panels`)
 }
@@ -390,6 +424,8 @@ export const __test = {
   PREFERENCES_STORAGE_KEY,
   createPreferencesStore,
   createProjectionRuntimeStore,
+  createSessionFocusBridge,
+  KEEP_ALIVE_SOURCE,
   canReleasePanel,
   statusToneForPanel,
 }

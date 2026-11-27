@@ -38,6 +38,9 @@ Disable it in **Plugins** to unload and detach cleanly.
   or return to chat/plugins: switching natively via `Cmd+Tab` / Dock / Mission Control back
   to any managed app automatically raises DSH behind it and selects its DSH panel via a two-phase activation handshake,
   while `Cmd+H` hide/unhide, window minimization, and Space changes pause and resume cleanly.
+- While a projected app holds live native focus, DSH temporarily clears active session focus
+  without unloading the session (so background turns still raise unread completion indicators),
+  and restores it automatically when you return to Conversation.
 - With hover-to-focus enabled (on by default), moving the pointer onto exposed DSH UI pre-activates DSH
   so your first click acts immediately, and resting back inside the main viewport returns focus to the external app.
 - Hover **Open <App>** to click the **Release** icon (`↗`), or use **More (`...`)** beneath the sidebar launcher list
