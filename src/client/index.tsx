@@ -37,58 +37,62 @@ const SIDEBAR_RELEASE_STYLES = `
 .dsh-wp-release-btn {
   position: absolute;
   right: 28px;
-  top: 50%;
-  transform: translateY(-50%);
+  top: 2px;
   z-index: 2;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 20px;
-  padding: 0 6px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 5px;
-  background: var(--dsw-alias-bg-base);
-  color: var(--dsw-alias-label-secondary);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 16px;
-  white-space: nowrap;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-caption);
   cursor: pointer;
   -webkit-app-region: no-drag;
 }
 
 .dsh-wp-release-btn[data-has-unpin='false'] {
-  right: 6px;
+  right: 0;
 }
 
 .dsh-wp-release-btn:disabled {
-  opacity: 0.5;
+  opacity: 0.4;
   cursor: default;
-}
-
-@media (hover: hover) {
-  .dsh-wp-release-btn:not(:disabled):hover {
-    background: var(--dsw-alias-interactive-bg-hover);
-    color: var(--dsw-alias-label-primary);
-    border-color: var(--dsw-alias-border-l3);
-  }
-}
-
-.dsh-wp-release-btn:not(:disabled):active {
-  background: var(--dsw-alias-interactive-bg-active);
 }
 
 .dsh-wp-release-btn:focus-visible {
   outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: -1px;
+  outline-offset: -2px;
 }
 
-div:has(> .dsh-wp-release-btn[data-has-unpin='true']) > button:first-child {
-  padding-right: 84px;
+@media (hover: hover) {
+  .dsh-wp-release-btn {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  div:has(> .dsh-wp-release-btn):hover > .dsh-wp-release-btn,
+  div:has(> .dsh-wp-release-btn):has(:focus-visible) > .dsh-wp-release-btn {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .dsh-wp-release-btn:not(:disabled):hover {
+    color: var(--dsw-alias-label-primary);
+  }
+
+  div:has(> .dsh-wp-release-btn[data-has-unpin='true']):hover > button:first-child,
+  div:has(> .dsh-wp-release-btn[data-has-unpin='true']):has(:focus-visible) > button:first-child {
+    padding-right: 62px;
+  }
 }
 
-div:has(> .dsh-wp-release-btn[data-has-unpin='false']) > button:first-child {
-  padding-right: 62px;
+@media (hover: none) {
+  div:has(> .dsh-wp-release-btn[data-has-unpin='true']) > button:first-child {
+    padding-right: 62px;
+  }
 }
 `
 

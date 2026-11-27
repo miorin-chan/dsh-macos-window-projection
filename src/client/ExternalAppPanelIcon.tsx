@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconRightUpOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { WindowProjectionApi } from './api.js'
@@ -130,7 +130,6 @@ export function ExternalAppPanelIcon({
     })
   }
 
-  const releaseLabel = t('actionRelease')
   const releaseTooltip = t('actionReleaseTooltip', { name: appName })
 
   return (
@@ -217,7 +216,7 @@ export function ExternalAppPanelIcon({
           label={releaseTooltip}
           side="bottom"
           align="end"
-          delayMs={400}
+          delayMs={500}
           portal
         >
           <button
@@ -228,7 +227,7 @@ export function ExternalAppPanelIcon({
             disabled={releasing}
             onClick={handleRelease}
           >
-            {releaseLabel}
+            <IconRightUpOutlineRegular size={14} aria-hidden="true" />
           </button>
         </Tooltip>,
         portalTarget.container,
