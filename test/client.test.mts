@@ -15,11 +15,17 @@ let registration: {
         remove(id: string): void
       }
       createPreferencesStore: (storage?: Storage) => {
-        getSnapshot(): { autoFocusOnHover: boolean; previewEnabled: boolean; windowDragMode: string }
+        getSnapshot(): {
+          autoFocusOnHover: boolean
+          previewEnabled: boolean
+          windowDragMode: string
+          returnToPreviousPanel: boolean
+        }
         subscribe(listener: () => void): () => void
         setAutoFocusOnHover(enabled: boolean): void
         setPreviewEnabled(enabled: boolean): void
         setWindowDragMode(mode: string): void
+        setReturnToPreviousPanel(enabled: boolean): void
         sync(): void
       }
       createProjectionRuntimeStore: () => {
@@ -93,12 +99,19 @@ function makeMemoryStorage(): Storage {
   }
 }
 
-function fakeContext(localeCode: 'zh' | 'en' = 'zh') {
+function fakeContext(localeCode: 'zh' | 'en' = 'zh', options?: { rejectPanels?: ReadonlySet<string> }) {
   const effects: { label?: string; dispose: () => void }[] = []
   const locales = new Map<string, Record<string, Record<string, string>>>()
   const slots = new Map<string, { options: Record<string, unknown>; component: unknown }[]>()
   const selectedPanels: (string | null)[] = []
+  const panelListeners = new Set<() => void>()
   let activePanelId: string | null = null
+
+  const notifyPanelListeners = () => {
+    for (const listener of panelListeners) {
+      listener()
+    }
+  }
 
   const ctx = {
     effect(install: () => () => void, label?: string) {
@@ -143,10 +156,20 @@ function fakeContext(localeCode: 'zh' | 'en' = 'zh') {
     layout: {
       panelInfo: {
         getSnapshot: () => ({ activePanelId }),
+        subscribe(listener: () => void) {
+          panelListeners.add(listener)
+          return () => {
+            panelListeners.delete(listener)
+          }
+        },
       },
       selectPanel(id: string | null) {
+        if (id !== null && options?.rejectPanels?.has(id)) {
+          throw new Error(`Unknown panel: ${id}`)
+        }
         activePanelId = id
         selectedPanels.push(id)
+        notifyPanelListeners()
       },
     },
   }
@@ -157,7 +180,11 @@ function fakeContext(localeCode: 'zh' | 'en' = 'zh') {
     locales,
     slots,
     selectedPanels,
-    setActivePanel(id: string | null) { activePanelId = id },
+    getActivePanel: () => activePanelId,
+    setActivePanel(id: string | null) {
+      activePanelId = id
+      notifyPanelListeners()
+    },
   }
 }
 
@@ -208,6 +235,14 @@ test('registers detail settings, dynamic per-app sidebar launchers, handles remo
     assert.ok(typeof dict.settingInputDesc === 'string' && dict.settingInputDesc.length > 0, `${code} missing settingInputDesc`)
     assert.ok(typeof dict.settingPlaceholder === 'string' && dict.settingPlaceholder.length > 0, `${code} missing settingPlaceholder`)
     assert.ok(typeof dict.settingEmpty === 'string' && dict.settingEmpty.length > 0, `${code} missing settingEmpty`)
+    assert.ok(
+      typeof dict.settingReturnPreviousLabel === 'string' && dict.settingReturnPreviousLabel.length > 0,
+      `${code} missing settingReturnPreviousLabel`,
+    )
+    assert.ok(
+      typeof dict.settingReturnPreviousDesc === 'string' && dict.settingReturnPreviousDesc.length > 0,
+      `${code} missing settingReturnPreviousDesc`,
+    )
   }
 
   // Plugin Detail settings and sidebar More menu actions registered
@@ -275,12 +310,13 @@ test('registers detail settings, dynamic per-app sidebar launchers, handles remo
   assert.equal(detachedCalls.length, 0)
 })
 
-test('preferences store defaults hover focus on, preview off, and drag mode lock; persists toggles cleanly', () => {
+test('preferences store defaults hover focus on, preview/return off, and drag mode lock; persists toggles cleanly', () => {
   const storage = makeMemoryStorage()
   const store = plugin.__test.createPreferencesStore(storage)
   assert.equal(store.getSnapshot().autoFocusOnHover, true)
   assert.equal(store.getSnapshot().previewEnabled, false)
   assert.equal(store.getSnapshot().windowDragMode, 'lock')
+  assert.equal(store.getSnapshot().returnToPreviousPanel, false)
 
   let notifications = 0
   const unsub = store.subscribe(() => {
@@ -290,10 +326,16 @@ test('preferences store defaults hover focus on, preview off, and drag mode lock
   assert.equal(store.getSnapshot().autoFocusOnHover, false)
   assert.equal(store.getSnapshot().previewEnabled, false)
   assert.equal(store.getSnapshot().windowDragMode, 'lock')
+  assert.equal(store.getSnapshot().returnToPreviousPanel, false)
   assert.equal(notifications, 1)
   assert.equal(
     storage.getItem(plugin.__test.PREFERENCES_STORAGE_KEY),
-    JSON.stringify({ autoFocusOnHover: false, previewEnabled: false, windowDragMode: 'lock' }),
+    JSON.stringify({
+      autoFocusOnHover: false,
+      previewEnabled: false,
+      windowDragMode: 'lock',
+      returnToPreviousPanel: false,
+    }),
   )
 
   // Setting the same value is a no-op
@@ -308,32 +350,59 @@ test('preferences store defaults hover focus on, preview off, and drag mode lock
   assert.equal(store.getSnapshot().windowDragMode, 'moveHost')
   assert.equal(notifications, 3)
 
+  store.setReturnToPreviousPanel(true)
+  assert.equal(store.getSnapshot().returnToPreviousPanel, true)
+  assert.equal(notifications, 4)
+
   // New instance reads persisted toggles and syncs external updates
   const second = plugin.__test.createPreferencesStore(storage)
   assert.equal(second.getSnapshot().autoFocusOnHover, false)
   assert.equal(second.getSnapshot().previewEnabled, true)
   assert.equal(second.getSnapshot().windowDragMode, 'moveHost')
+  assert.equal(second.getSnapshot().returnToPreviousPanel, true)
   store.setWindowDragMode('free')
+  store.setReturnToPreviousPanel(false)
   second.sync()
   assert.equal(second.getSnapshot().windowDragMode, 'free')
+  assert.equal(second.getSnapshot().returnToPreviousPanel, false)
 
   // Legacy JSON missing new fields inherits safe defaults
   storage.setItem(plugin.__test.PREFERENCES_STORAGE_KEY, JSON.stringify({ autoFocusOnHover: false }))
   second.sync()
-  assert.deepEqual(second.getSnapshot(), { autoFocusOnHover: false, previewEnabled: false, windowDragMode: 'lock' })
+  assert.deepEqual(second.getSnapshot(), {
+    autoFocusOnHover: false,
+    previewEnabled: false,
+    windowDragMode: 'lock',
+    returnToPreviousPanel: false,
+  })
 
-  // Invalid windowDragMode falls back to lock while keeping valid flags
+  // Invalid windowDragMode and non-boolean returnToPreviousPanel fall back to defaults while keeping valid flags
   storage.setItem(
     plugin.__test.PREFERENCES_STORAGE_KEY,
-    JSON.stringify({ autoFocusOnHover: false, previewEnabled: true, windowDragMode: 'bogus' }),
+    JSON.stringify({
+      autoFocusOnHover: false,
+      previewEnabled: true,
+      windowDragMode: 'bogus',
+      returnToPreviousPanel: 'yes',
+    }),
   )
   second.sync()
-  assert.deepEqual(second.getSnapshot(), { autoFocusOnHover: false, previewEnabled: true, windowDragMode: 'lock' })
+  assert.deepEqual(second.getSnapshot(), {
+    autoFocusOnHover: false,
+    previewEnabled: true,
+    windowDragMode: 'lock',
+    returnToPreviousPanel: false,
+  })
 
   // Corrupted storage falls back safely to defaults
   storage.setItem(plugin.__test.PREFERENCES_STORAGE_KEY, '{not-json')
   second.sync()
-  assert.deepEqual(second.getSnapshot(), { autoFocusOnHover: true, previewEnabled: false, windowDragMode: 'lock' })
+  assert.deepEqual(second.getSnapshot(), {
+    autoFocusOnHover: true,
+    previewEnabled: false,
+    windowDragMode: 'lock',
+    returnToPreviousPanel: false,
+  })
 
   unsub()
 })
@@ -510,4 +579,170 @@ test('auto-selects panel when activationRequest arrives and deduplicates seq', (
   })
   assert.deepEqual(selectedPanels, ['external-app:com.apple.finder', null])
   runtimeStore.dispose()
+})
+
+test('returns to previous non-external DSH panel on hostFocusRequest when toggle enabled', () => {
+  const storage = makeMemoryStorage()
+  storage.setItem(
+    plugin.__test.PREFERENCES_STORAGE_KEY,
+    JSON.stringify({ returnToPreviousPanel: false }),
+  )
+  const appStore = plugin.__test.createAppStore(storage)
+  appStore.add({
+    id: 'com.apple.calculator',
+    query: 'Calculator',
+    displayName: 'Calculator',
+    bundleId: 'com.apple.calculator',
+    appPath: '/System/Applications/Calculator.app',
+  })
+
+  const storageListeners = new Set<(event: { key: string | null }) => void>()
+  const prevWindow = (globalThis as unknown as { window: Record<string, unknown> }).window
+  prevWindow.addEventListener = (type: string, listener: (event: { key: string | null }) => void) => {
+    if (type === 'storage') storageListeners.add(listener)
+  }
+  prevWindow.removeEventListener = (type: string, listener: (event: { key: string | null }) => void) => {
+    if (type === 'storage') storageListeners.delete(listener)
+  }
+
+  try {
+    const rejectPanels = new Set(['stale-panel'])
+    const { ctx, effects, selectedPanels, setActivePanel, getActivePanel } = fakeContext('zh', { rejectPanels })
+    const runtimeStore = plugin.__test.createProjectionRuntimeStore()
+    const fakeApi = {
+      status: async () => ({
+        supported: true,
+        platform: 'darwin',
+        state: 'idle',
+        permissions: { accessibility: true, screenRecording: false },
+        dshPid: 1000,
+        dshWindowFound: true,
+        session: null,
+        managedSessionIds: [],
+        activationRequest: null,
+        hostFocusRequest: null,
+        minSize: null,
+        previewFrame: null,
+        lastError: null,
+      }),
+      subscribe: () => () => {},
+      requestPermissions: async () => ({}),
+      setOptions: async () => ({ ok: true }),
+      detach: async () => ({}),
+      resolveApp: async () => ({ found: false, query: 'Finder' }),
+    }
+
+    plugin.apply(ctx, { storage, api: fakeApi, runtimeStore })
+
+    const base = {
+      supported: true,
+      platform: 'darwin',
+      state: 'hostActive',
+      permissions: { accessibility: true, screenRecording: false },
+      dshPid: 1000,
+      dshWindowFound: true,
+      session: null,
+      managedSessionIds: ['external-app:com.apple.finder', 'external-app:com.apple.calculator'],
+      minSize: null,
+      previewFrame: null,
+      lastError: null,
+    }
+
+    // Disabled toggle ignores hostFocusRequest and consumes seq so enabling later does not replay it.
+    setActivePanel('external-app:com.apple.finder')
+    runtimeStore.publish({
+      ...base,
+      hostFocusRequest: { sessionId: 'external-app:com.apple.finder', seq: 1 },
+    })
+    assert.deepEqual(selectedPanels, [])
+    assert.equal(getActivePanel(), 'external-app:com.apple.finder')
+
+    // Enable toggle live via storage sync event + verify stale seq 1 is not replayed.
+    storage.setItem(
+      plugin.__test.PREFERENCES_STORAGE_KEY,
+      JSON.stringify({ returnToPreviousPanel: true }),
+    )
+    for (const listener of storageListeners) {
+      listener({ key: plugin.__test.PREFERENCES_STORAGE_KEY })
+    }
+    runtimeStore.publish({
+      ...base,
+      hostFocusRequest: { sessionId: 'external-app:com.apple.finder', seq: 1 },
+    })
+    assert.deepEqual(selectedPanels, [])
+
+    // Next sequence event now jumps directly back to remembered Conversation (null).
+    runtimeStore.publish({
+      ...base,
+      hostFocusRequest: { sessionId: 'external-app:com.apple.finder', seq: 2 },
+    })
+    assert.deepEqual(selectedPanels, [null])
+    assert.equal(getActivePanel(), null)
+
+    // Re-test live tracking of non-external panel ('plugins') & multi-app switching.
+    for (const effect of effects) effect.dispose()
+    runtimeStore.dispose()
+
+    const liveRuntime = plugin.__test.createProjectionRuntimeStore()
+    const second = fakeContext('zh', { rejectPanels })
+    second.setActivePanel('plugins')
+    plugin.apply(second.ctx, { storage, api: fakeApi, runtimeStore: liveRuntime })
+
+    // Switching through two external apps must NOT overwrite the remembered non-external panel ('plugins').
+    second.setActivePanel('external-app:com.apple.finder')
+    second.setActivePanel('external-app:com.apple.calculator')
+
+    // Mismatched sessionId must not navigate away.
+    liveRuntime.publish({
+      ...base,
+      hostFocusRequest: { sessionId: 'external-app:com.apple.finder', seq: 1 },
+    })
+    assert.deepEqual(second.selectedPanels, [])
+
+    // Matching hostFocusRequest returns directly to 'plugins'.
+    liveRuntime.publish({
+      ...base,
+      hostFocusRequest: { sessionId: 'external-app:com.apple.calculator', seq: 2 },
+    })
+    assert.deepEqual(second.selectedPanels, ['plugins'])
+    assert.equal(second.getActivePanel(), 'plugins')
+
+    // Conversation (null) is preserved across external app switches.
+    second.setActivePanel(null)
+    second.setActivePanel('external-app:com.apple.finder')
+    liveRuntime.publish({
+      ...base,
+      hostFocusRequest: { sessionId: 'external-app:com.apple.finder', seq: 3 },
+    })
+    assert.deepEqual(second.selectedPanels, ['plugins', null])
+
+    // Works when external panel was entered via activationRequest auto-select from 'plugins'.
+    second.setActivePanel('plugins')
+    liveRuntime.publish({
+      ...base,
+      state: 'liveAttached',
+      activationRequest: { sessionId: 'external-app:com.apple.finder', seq: 1 },
+    })
+    assert.equal(second.getActivePanel(), 'external-app:com.apple.finder')
+    liveRuntime.publish({
+      ...base,
+      hostFocusRequest: { sessionId: 'external-app:com.apple.finder', seq: 4 },
+    })
+    assert.equal(second.getActivePanel(), 'plugins')
+
+    // Fallback to Conversation (null) if a remembered panel throws when selected (e.g. removed panel).
+    second.setActivePanel('stale-panel')
+    second.setActivePanel('external-app:com.apple.finder')
+    liveRuntime.publish({
+      ...base,
+      hostFocusRequest: { sessionId: 'external-app:com.apple.finder', seq: 5 },
+    })
+    assert.equal(second.getActivePanel(), null)
+
+    for (const effect of second.effects) effect.dispose()
+    liveRuntime.dispose()
+  } finally {
+    delete prevWindow.addEventListener
+    delete prevWindow.removeEventListener
+  }
 })

@@ -219,7 +219,13 @@ export function createRouteHandlers(bridge: HelperBridge) {
       const raw = await readJsonBody(request)
       if (!raw.ok) return errorResponse('invalid-json', 'Request body must be valid JSON.', 400)
       const parsed = parseOptionsRequest(raw.value)
-      if (!parsed) return errorResponse('invalid-request', 'Expected valid autoFocusOnHover, previewEnabled, or windowDragMode option.', 400)
+      if (!parsed) {
+        return errorResponse(
+          'invalid-request',
+          'Expected valid autoFocusOnHover, previewEnabled, windowDragMode, or returnToPreviousPanel option.',
+          400,
+        )
+      }
       try {
         return jsonResponse(await bridge.setOptions(parsed))
       } catch (error) {

@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
 import { apply } from '../index.js'
+import { HelperBridge } from '../lib/helper-bridge.js'
 import type { ProjectionSnapshot, ResolveAppResponse } from '../lib/protocol.js'
 
 interface RegisteredRoute {
@@ -231,8 +234,139 @@ test('Host registers all routes, resolves Spotlight apps, blocks remote Host hea
   assert.equal(dragModeOkRes.status, 200)
   assert.deepEqual(calls[5]?.arg, { windowDragMode: 'moveHost' })
 
+  const returnPrevBadRes = await optionsRoute.fetch(new Request('http://dsh.internal/api/window-projection.options', {
+    method: 'POST',
+    headers: { host: '127.0.0.1:4192', 'content-type': 'application/json' },
+    body: JSON.stringify({ returnToPreviousPanel: 'yes' }),
+  }))
+  assert.equal(returnPrevBadRes.status, 400)
+
+  const returnPrevOkRes = await optionsRoute.fetch(new Request('http://dsh.internal/api/window-projection.options', {
+    method: 'POST',
+    headers: { host: '127.0.0.1:4192', 'content-type': 'application/json' },
+    body: JSON.stringify({ returnToPreviousPanel: true }),
+  }))
+  assert.equal(returnPrevOkRes.status, 200)
+  assert.deepEqual(calls[6]?.arg, { returnToPreviousPanel: true })
+
   // Teardown disposes bridge and removes every registered route.
   for (const effect of effects) await effect.dispose()
   assert.equal(isDisposed(), true)
   assert.equal(routes.size, 0)
+})
+
+test('HelperBridge forwards returnToPreviousPanel option and translates hostFocused helper events', async () => {
+  const rpcCalls: { method: string; params: Record<string, unknown>; id: number }[] = []
+  const fakeChild = new EventEmitter() as EventEmitter & {
+    stdin: PassThrough
+    stdout: PassThrough
+    stderr: PassThrough
+    killed: boolean
+    exitCode: number | null
+    kill: () => boolean
+  }
+  fakeChild.stdin = new PassThrough()
+  fakeChild.stdout = new PassThrough()
+  fakeChild.stderr = new PassThrough()
+  fakeChild.killed = false
+  fakeChild.exitCode = null
+  fakeChild.kill = () => {
+    fakeChild.killed = true
+    fakeChild.exitCode = 0
+    return true
+  }
+
+  let stdinBuf = ''
+  fakeChild.stdin.setEncoding('utf8')
+  fakeChild.stdin.on('data', (chunk: string) => {
+    stdinBuf += chunk
+    let idx = stdinBuf.indexOf('\n')
+    while (idx >= 0) {
+      const line = stdinBuf.slice(0, idx).trim()
+      stdinBuf = stdinBuf.slice(idx + 1)
+      if (line !== '') {
+        const msg = JSON.parse(line) as { id: number; method: string; params: Record<string, unknown> }
+        rpcCalls.push(msg)
+        const result = msg.method === 'setOptions'
+          ? { ok: true, ...msg.params }
+          : {
+              state: msg.method === 'detach' ? 'detached' : 'liveAttached',
+              permissions: { accessibility: true, screenRecording: false },
+              dshPid: 1000,
+              dshWindowFound: true,
+              session: msg.method === 'detach'
+                ? null
+                : {
+                    sessionId: 'external-app:com.apple.finder',
+                    bundleId: 'com.apple.finder',
+                    pid: 770,
+                    cgWindowId: 42,
+                    ownership: 'attached',
+                    capability: { movable: true, resizable: true },
+                  },
+              managedSessionIds: msg.method === 'detach' ? [] : ['external-app:com.apple.finder'],
+            }
+        fakeChild.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) + '\n')
+      }
+      idx = stdinBuf.indexOf('\n')
+    }
+  })
+
+  const bridge = new HelperBridge({
+    platform: 'darwin',
+    dshPid: 1000,
+    helperExists: () => true,
+    spawnImpl: (() => fakeChild) as never,
+  })
+
+  const snapshots: ProjectionSnapshot[] = []
+  const unsub = bridge.subscribe((snap) => {
+    snapshots.push(snap)
+  })
+
+  await bridge.connect({
+    sessionId: 'external-app:com.apple.finder',
+    bundleId: 'com.apple.finder',
+    zoomFactor: 1,
+    autoFocus: true,
+    returnToPreviousPanel: true,
+  })
+  assert.equal(rpcCalls[0]?.method, 'attach')
+  assert.equal(rpcCalls[0]?.params.returnToPreviousPanel, true)
+
+  await bridge.setOptions({ returnToPreviousPanel: false })
+  assert.equal(rpcCalls[1]?.method, 'setOptions')
+  assert.equal(rpcCalls[1]?.params.returnToPreviousPanel, false)
+
+  fakeChild.stdout.write(
+    JSON.stringify({ jsonrpc: '2.0', method: 'hostFocused', params: { sessionId: 'external-app:com.apple.finder' } }) + '\n',
+  )
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.deepEqual(bridge.currentSnapshot().hostFocusRequest, {
+    sessionId: 'external-app:com.apple.finder',
+    seq: 1,
+  })
+
+  // Malformed or empty sessionId hostFocused events are ignored without bumping seq.
+  fakeChild.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'hostFocused', params: {} }) + '\n')
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.deepEqual(bridge.currentSnapshot().hostFocusRequest, {
+    sessionId: 'external-app:com.apple.finder',
+    seq: 1,
+  })
+
+  // Transitioning back to liveAttached clears stale hostFocusRequest.
+  fakeChild.stdout.write(
+    JSON.stringify({
+      jsonrpc: '2.0',
+      method: 'stateChanged',
+      params: { state: 'liveAttached', managedSessionIds: ['external-app:com.apple.finder'] },
+    }) + '\n',
+  )
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(bridge.currentSnapshot().hostFocusRequest, null)
+  assert.ok(snapshots.length >= 2)
+
+  unsub()
+  await bridge.dispose()
 })

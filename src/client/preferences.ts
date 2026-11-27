@@ -18,6 +18,7 @@ export const DEFAULT_PROJECTION_OPTIONS: ProjectionOptions = {
   autoFocusOnHover: true,
   previewEnabled: false,
   windowDragMode: 'lock',
+  returnToPreviousPanel: false,
 }
 
 export interface PreferencesStore {
@@ -26,6 +27,7 @@ export interface PreferencesStore {
   setAutoFocusOnHover(enabled: boolean): void
   setPreviewEnabled(enabled: boolean): void
   setWindowDragMode(mode: WindowDragMode): void
+  setReturnToPreviousPanel(enabled: boolean): void
   sync(): void
 }
 
@@ -47,6 +49,9 @@ function readPreferences(storage: Storage | undefined): ProjectionOptions {
         windowDragMode: isWindowDragMode(record.windowDragMode)
           ? record.windowDragMode
           : DEFAULT_PROJECTION_OPTIONS.windowDragMode,
+        returnToPreviousPanel: typeof record.returnToPreviousPanel === 'boolean'
+          ? record.returnToPreviousPanel
+          : DEFAULT_PROJECTION_OPTIONS.returnToPreviousPanel,
       }
     }
     return { ...DEFAULT_PROJECTION_OPTIONS }
@@ -73,6 +78,7 @@ export function createPreferencesStore(storage?: Storage): PreferencesStore {
       snapshot.autoFocusOnHover === next.autoFocusOnHover
       && snapshot.previewEnabled === next.previewEnabled
       && snapshot.windowDragMode === next.windowDragMode
+      && snapshot.returnToPreviousPanel === next.returnToPreviousPanel
     ) {
       return
     }
@@ -101,6 +107,9 @@ export function createPreferencesStore(storage?: Storage): PreferencesStore {
     },
     setWindowDragMode(mode) {
       publish({ ...snapshot, windowDragMode: mode }, true)
+    },
+    setReturnToPreviousPanel(enabled) {
+      publish({ ...snapshot, returnToPreviousPanel: enabled }, true)
     },
     sync() {
       publish(readPreferences(storage), false)

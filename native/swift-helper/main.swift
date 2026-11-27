@@ -647,6 +647,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
   private var autoFocusOnHover: Bool = true
   private var previewEnabled: Bool = false
   private var windowDragMode: WindowDragMode = .lock
+  private var returnToPreviousPanel: Bool = false
   private var pointerMonitorTimer: DispatchSourceTimer?
   private var hoverDshSince: DispatchTime?
   private var lastPointerLocation: CGPoint?
@@ -777,6 +778,9 @@ final class ProjectionCoordinator: @unchecked Sendable {
       {
         windowDragMode = parsedMode
       }
+      if let returnPrev = params["returnToPreviousPanel"] as? Bool {
+        returnToPreviousPanel = returnPrev
+      }
       updateDragEventTap()
       updatePointerMonitor()
       emitResponse(id: reqId, result: [
@@ -784,6 +788,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
         "autoFocusOnHover": autoFocusOnHover,
         "previewEnabled": previewEnabled,
         "windowDragMode": windowDragMode.rawValue,
+        "returnToPreviousPanel": returnToPreviousPanel,
       ])
 
     default:
@@ -1008,6 +1013,9 @@ final class ProjectionCoordinator: @unchecked Sendable {
        let parsedMode = WindowDragMode(rawValue: modeStr)
     {
       windowDragMode = parsedMode
+    }
+    if let returnPrev = params["returnToPreviousPanel"] as? Bool {
+      returnToPreviousPanel = returnPrev
     }
 
     let bundleId = (params["bundleId"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? kDefaultTargetBundleId
@@ -1779,11 +1787,17 @@ final class ProjectionCoordinator: @unchecked Sendable {
   }
 
   private func activateDshWindow() {
+    let wasLive = (state == .liveAttached)
+    let sid = activeSessionId
     raiseDshWindowForPairing(aggressive: false)
     if state != .hostActive {
       transition(to: .hostActive)
     }
-    schedulePreviewCapture(immediate: true)
+    if returnToPreviousPanel, wasLive, let sid {
+      emitEvent("hostFocused", params: ["sessionId": sid])
+    } else if !returnToPreviousPanel {
+      schedulePreviewCapture(immediate: true)
+    }
   }
 
   private func updatePointerMonitor() {
@@ -2489,16 +2503,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
           }
           beginConjoinedLift(for: session.sessionId)
         } else if frontPid == dshPid, activeSessionId == session.sessionId {
-          if shouldAutoRestoreTargetOnDshActivate() {
-            scheduleTargetRestoreAfterDshActivate(for: session.sessionId)
-          } else {
-            state = .hostActive
-            if windowDragMode != .free {
-              syncTargetFrame(force: true)
-            }
-            transition(to: .hostActive)
-            schedulePreviewCapture(immediate: true)
-          }
+          completeResumedDshActivation(for: session.sessionId)
         } else if resumeSid == nil && activeSessionId != nil {
           transition(to: .hostActive)
         }
@@ -2509,6 +2514,23 @@ final class ProjectionCoordinator: @unchecked Sendable {
       if state != .suspended && activeSessionId != nil {
         transition(to: .suspended)
       }
+    }
+  }
+
+  private func completeResumedDshActivation(for sid: String) {
+    if !returnToPreviousPanel && shouldAutoRestoreTargetOnDshActivate() {
+      scheduleTargetRestoreAfterDshActivate(for: sid)
+      return
+    }
+    state = .hostActive
+    if windowDragMode != .free {
+      syncTargetFrame(force: true)
+    }
+    transition(to: .hostActive)
+    if returnToPreviousPanel {
+      emitEvent("hostFocused", params: ["sessionId": sid])
+    } else {
+      schedulePreviewCapture(immediate: true)
     }
   }
 
@@ -2539,16 +2561,7 @@ final class ProjectionCoordinator: @unchecked Sendable {
         transition(to: .liveAttached)
       }
     } else if activatedPid == dshPid {
-      if shouldAutoRestoreTargetOnDshActivate() {
-        scheduleTargetRestoreAfterDshActivate(for: sid)
-      } else {
-        state = .hostActive
-        if windowDragMode != .free {
-          syncTargetFrame(force: true)
-        }
-        transition(to: .hostActive)
-        schedulePreviewCapture(immediate: true)
-      }
+      completeResumedDshActivation(for: sid)
     } else {
       transition(to: .hostActive)
     }
@@ -2671,9 +2684,13 @@ final class ProjectionCoordinator: @unchecked Sendable {
       return
     }
     guard let session = activeSession else { return }
+    let frontmostIsDsh = (NSWorkspace.shared.frontmostApplication?.processIdentifier == dshPid)
     if session.hidden || session.minimized {
       if state != .suspended {
         transition(to: .suspended)
+      }
+      if returnToPreviousPanel && frontmostIsDsh {
+        emitEvent("hostFocused", params: ["sessionId": session.sessionId])
       }
       return
     }
@@ -2683,6 +2700,9 @@ final class ProjectionCoordinator: @unchecked Sendable {
       if state != .suspended {
         transition(to: .suspended)
       }
+      if returnToPreviousPanel && frontmostIsDsh {
+        emitEvent("hostFocused", params: ["sessionId": session.sessionId])
+      }
       scheduleSpaceChecks()
       return
     }
@@ -2690,8 +2710,9 @@ final class ProjectionCoordinator: @unchecked Sendable {
     differentSpace = false
     pendingSpaceResumeSessionId = nil
     let cameFromExternal = (previousPid != nil && previousPid != dshPid && previousPid != session.pid)
+    let wasLive = (state == .liveAttached)
 
-    if cameFromExternal && shouldAutoRestoreTargetOnDshActivate() {
+    if cameFromExternal && !returnToPreviousPanel && shouldAutoRestoreTargetOnDshActivate() {
       if state != .hostActive {
         transition(to: .hostActive)
       }
@@ -2700,7 +2721,11 @@ final class ProjectionCoordinator: @unchecked Sendable {
       if state != .hostActive {
         transition(to: .hostActive)
       }
-      schedulePreviewCapture(immediate: true)
+      if returnToPreviousPanel && frontmostIsDsh && (wasLive || cameFromExternal) {
+        emitEvent("hostFocused", params: ["sessionId": session.sessionId])
+      } else if !returnToPreviousPanel {
+        schedulePreviewCapture(immediate: true)
+      }
     }
   }
 

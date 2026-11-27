@@ -15,7 +15,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { DEFAULT_FINDER_APP, panelIdForBundleId, type ConfiguredApp } from '../lib/protocol.js'
+import { DEFAULT_FINDER_APP, isExternalAppPanelId, panelIdForBundleId, type ConfiguredApp } from '../lib/protocol.js'
 import { createWindowProjectionApi, type WindowProjectionApi } from './api.js'
 import { AppListSettings } from './AppListSettings.js'
 import { APPS_STORAGE_KEY, createAppStore, type AppStore } from './app-store.js'
@@ -291,22 +291,63 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
       })
     }
 
+    const initialPanel = activePanelId()
+    let lastHostPanelId: MainPanelId | null = isExternalAppPanelId(initialPanel) ? null : initialPanel
+
+    const recordHostPanel = () => {
+      const current = activePanelId()
+      if (!isExternalAppPanelId(current)) {
+        lastHostPanelId = current
+      }
+    }
+
+    const selectHostPanelSafely = (target: MainPanelId | null) => {
+      try {
+        ctx.layout.selectPanel(target)
+      } catch {
+        if (target !== null) {
+          lastHostPanelId = null
+          try {
+            ctx.layout.selectPanel(null)
+          } catch {
+            // Ignore if layout is disposing.
+          }
+        }
+      }
+    }
+
     reconcile()
     const unsubscribe = store.subscribe(reconcile)
     if (isDarwinDesktop()) {
       runtimeStore.ensureSubscribed(api)
     }
+    const unsubscribePanel = typeof ctx.layout.panelInfo?.subscribe === 'function'
+      ? ctx.layout.panelInfo.subscribe(recordHostPanel)
+      : () => {}
     let lastActivationSeq = runtimeStore.getSnapshot()?.activationRequest?.seq ?? 0
+    let lastHostFocusSeq = runtimeStore.getSnapshot()?.hostFocusRequest?.seq ?? 0
     const unsubscribeRuntime = runtimeStore.subscribe(() => {
-      const req = runtimeStore.getSnapshot()?.activationRequest
-      if (req === null || req === undefined || req.seq <= lastActivationSeq) return
-      lastActivationSeq = req.seq
-      const hasMountedPanel = Array.from(mounted.values()).some((entry) => entry.panelId === req.sessionId)
-      if (!hasMountedPanel || activePanelId() === req.sessionId) return
-      try {
-        ctx.layout.selectPanel(req.sessionId as MainPanelId)
-      } catch {
-        // Ignore if layout is disposing.
+      const snap = runtimeStore.getSnapshot()
+      const req = snap?.activationRequest
+      if (req !== null && req !== undefined && req.seq > lastActivationSeq) {
+        lastActivationSeq = req.seq
+        const hasMountedPanel = Array.from(mounted.values()).some((entry) => entry.panelId === req.sessionId)
+        if (hasMountedPanel && activePanelId() !== req.sessionId) {
+          recordHostPanel()
+          try {
+            ctx.layout.selectPanel(req.sessionId as MainPanelId)
+          } catch {
+            // Ignore if layout is disposing.
+          }
+        }
+      }
+
+      const hostReq = snap?.hostFocusRequest
+      if (hostReq !== null && hostReq !== undefined && hostReq.seq > lastHostFocusSeq) {
+        lastHostFocusSeq = hostReq.seq
+        if (preferences.getSnapshot().returnToPreviousPanel && activePanelId() === hostReq.sessionId) {
+          selectHostPanelSafely(lastHostPanelId)
+        }
       }
     })
 
@@ -326,6 +367,7 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
 
     return () => {
       unsubscribe()
+      unsubscribePanel()
       unsubscribeRuntime()
       for (const entry of mounted.values()) {
         if (activePanelId() === entry.panelId) {

@@ -538,6 +538,23 @@ export function AppListSettings({
             </div>
           </div>
 
+          <div className="dsh-wp-cfg-row" data-dsh-wp-return-previous="">
+            <div className="dsh-wp-cfg-copy">
+              <span className="dsh-wp-cfg-label">{t('settingReturnPreviousLabel')}</span>
+              <p className="dsh-wp-cfg-desc">{t('settingReturnPreviousDesc')}</p>
+            </div>
+            <div className="dsh-wp-cfg-control">
+              <Switch
+                checked={prefs.returnToPreviousPanel}
+                label={t('settingReturnPreviousLabel')}
+                onChange={(next) => {
+                  preferences.setReturnToPreviousPanel(next)
+                  void api.setOptions({ returnToPreviousPanel: next }).catch(() => {})
+                }}
+              />
+            </div>
+          </div>
+
           <div className="dsh-wp-cfg-row" data-dsh-wp-preview-toggle="">
             <div className="dsh-wp-cfg-copy">
               <span className="dsh-wp-cfg-label">{t('settingPreviewLabel')}</span>

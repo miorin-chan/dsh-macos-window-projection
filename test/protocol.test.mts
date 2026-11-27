@@ -4,6 +4,7 @@ import {
   computeTargetFrame,
   DEFAULT_FINDER_APP,
   DEFAULT_TARGET_BUNDLE_ID,
+  isExternalAppPanelId,
   isLocalDesktopRequest,
   isLoopbackHostHeader,
   isWindowDragMode,
@@ -86,8 +87,12 @@ test('shouldTerminateOnCleanup never terminates attached commercial apps', () =>
   assert.equal(shouldTerminateOnCleanup('attached'), false)
 })
 
-test('panelIdForBundleId and normalizeConfiguredApps deduplicate and drop invalid rows', () => {
+test('panelIdForBundleId, isExternalAppPanelId, and normalizeConfiguredApps deduplicate and drop invalid rows', () => {
   assert.equal(panelIdForBundleId('com.apple.calculator'), 'external-app:com.apple.calculator')
+  assert.equal(isExternalAppPanelId('external-app:com.apple.calculator'), true)
+  assert.equal(isExternalAppPanelId('plugins'), false)
+  assert.equal(isExternalAppPanelId(null), false)
+  assert.equal(isExternalAppPanelId(undefined), false)
 
   const apps = normalizeConfiguredApps([
     DEFAULT_FINDER_APP,
@@ -120,6 +125,7 @@ test('request validators accept valid payloads and reject invalid inputs', () =>
     autoFocusOnHover: true,
     previewEnabled: false,
     windowDragMode: 'lock',
+    returnToPreviousPanel: false,
   })
   assert.deepEqual(parseConnectRequest({
     sessionId: 'external-app:com.apple.calculator',
@@ -139,14 +145,17 @@ test('request validators accept valid payloads and reject invalid inputs', () =>
     autoFocusOnHover: true,
     previewEnabled: false,
     windowDragMode: 'lock',
+    returnToPreviousPanel: false,
   })
   assert.equal(parseConnectRequest({ bundleId: 'com.apple.finder', autoFocusOnHover: false })?.autoFocusOnHover, false)
   assert.equal(parseConnectRequest({ bundleId: 'com.apple.finder', previewEnabled: true })?.previewEnabled, true)
   assert.equal(parseConnectRequest({ bundleId: 'com.apple.finder', windowDragMode: 'free' })?.windowDragMode, 'free')
   assert.equal(parseConnectRequest({ bundleId: 'com.apple.finder', windowDragMode: 'moveHost' })?.windowDragMode, 'moveHost')
+  assert.equal(parseConnectRequest({ bundleId: 'com.apple.finder', returnToPreviousPanel: true })?.returnToPreviousPanel, true)
   assert.equal(parseConnectRequest({ autoFocusOnHover: 'yes' }), undefined)
   assert.equal(parseConnectRequest({ previewEnabled: 'yes' }), undefined)
   assert.equal(parseConnectRequest({ windowDragMode: 'drag' }), undefined)
+  assert.equal(parseConnectRequest({ returnToPreviousPanel: 'yes' }), undefined)
 
   assert.deepEqual(parseResolveAppRequest({ query: '  计算器  ' }), { query: '计算器' })
   assert.equal(parseResolveAppRequest({ query: '   ' }), undefined)
@@ -174,15 +183,21 @@ test('request validators accept valid payloads and reject invalid inputs', () =>
   assert.deepEqual(parseOptionsRequest({ autoFocusOnHover: false }), { autoFocusOnHover: false })
   assert.deepEqual(parseOptionsRequest({ previewEnabled: true }), { previewEnabled: true })
   assert.deepEqual(parseOptionsRequest({ windowDragMode: 'moveHost' }), { windowDragMode: 'moveHost' })
-  assert.deepEqual(parseOptionsRequest({ autoFocusOnHover: false, previewEnabled: true, windowDragMode: 'free' }), {
-    autoFocusOnHover: false,
-    previewEnabled: true,
-    windowDragMode: 'free',
-  })
+  assert.deepEqual(parseOptionsRequest({ returnToPreviousPanel: true }), { returnToPreviousPanel: true })
+  assert.deepEqual(
+    parseOptionsRequest({ autoFocusOnHover: false, previewEnabled: true, windowDragMode: 'free', returnToPreviousPanel: false }),
+    {
+      autoFocusOnHover: false,
+      previewEnabled: true,
+      windowDragMode: 'free',
+      returnToPreviousPanel: false,
+    },
+  )
   assert.equal(parseOptionsRequest(undefined), undefined)
   assert.equal(parseOptionsRequest({}), undefined)
   assert.equal(parseOptionsRequest({ autoFocusOnHover: 1 }), undefined)
   assert.equal(parseOptionsRequest({ previewEnabled: 1 }), undefined)
   assert.equal(parseOptionsRequest({ windowDragMode: 'invalid' }), undefined)
+  assert.equal(parseOptionsRequest({ returnToPreviousPanel: 'yes' }), undefined)
   assert.equal(parseOptionsRequest([]), undefined)
 })

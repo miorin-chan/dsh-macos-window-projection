@@ -76,6 +76,7 @@ export interface ProjectionOptions {
   readonly autoFocusOnHover: boolean
   readonly previewEnabled: boolean
   readonly windowDragMode: WindowDragMode
+  readonly returnToPreviousPanel: boolean
 }
 
 /** Partial runtime options patch accepted by `/api/window-projection.options`. */
@@ -83,6 +84,7 @@ export interface ProjectionOptionsPatch {
   readonly autoFocusOnHover?: boolean
   readonly previewEnabled?: boolean
   readonly windowDragMode?: WindowDragMode
+  readonly returnToPreviousPanel?: boolean
 }
 
 /** Configured external application entry persisted by the Client UI. */
@@ -119,6 +121,7 @@ export interface ProjectionSnapshot {
   readonly session: BoundSessionInfo | null
   readonly managedSessionIds?: readonly string[]
   readonly activationRequest?: { readonly sessionId: string; readonly seq: number } | null
+  readonly hostFocusRequest?: { readonly sessionId: string; readonly seq: number } | null
   readonly minSize: { readonly minWidth: number; readonly minHeight: number } | null
   readonly previewFrame: PreviewFrame | null
   readonly lastError: { readonly code: string; readonly message: string } | null
@@ -137,6 +140,7 @@ export interface ConnectRequest {
   readonly autoFocusOnHover?: boolean
   readonly previewEnabled?: boolean
   readonly windowDragMode?: WindowDragMode
+  readonly returnToPreviousPanel?: boolean
 }
 
 /** Rect update request parsed from HTTP POST body. */
@@ -184,6 +188,11 @@ export const DEFAULT_FINDER_APP: ConfiguredApp = {
 /** Stable sidebar & main-slot key for one configured macOS bundle identifier. */
 export function panelIdForBundleId(bundleId: string): string {
   return `external-app:${bundleId}`
+}
+
+/** Return whether a DSH main panel identifier belongs to an external projected app. */
+export function isExternalAppPanelId(panelId: string | null | undefined): boolean {
+  return typeof panelId === 'string' && panelId.startsWith('external-app:')
 }
 
 const LOOPBACK_HOSTS = new Set(['dsh.internal', 'localhost', '127.0.0.1', '[::1]'])
@@ -260,6 +269,7 @@ export function parseConnectRequest(raw: unknown): ConnectRequest | undefined {
       autoFocusOnHover: true,
       previewEnabled: false,
       windowDragMode: 'lock',
+      returnToPreviousPanel: false,
     }
   }
   if (!isRecord(raw)) return undefined
@@ -326,6 +336,12 @@ export function parseConnectRequest(raw: unknown): ConnectRequest | undefined {
     windowDragMode = raw.windowDragMode
   }
 
+  let returnToPreviousPanel = false
+  if (raw.returnToPreviousPanel !== undefined) {
+    if (typeof raw.returnToPreviousPanel !== 'boolean') return undefined
+    returnToPreviousPanel = raw.returnToPreviousPanel
+  }
+
   return {
     sessionId,
     bundleId,
@@ -338,6 +354,7 @@ export function parseConnectRequest(raw: unknown): ConnectRequest | undefined {
     autoFocusOnHover,
     previewEnabled,
     windowDragMode,
+    returnToPreviousPanel,
   }
 }
 
@@ -416,13 +433,20 @@ export function parseOptionsRequest(raw: unknown): ProjectionOptionsPatch | unde
   if (raw.autoFocusOnHover !== undefined && typeof raw.autoFocusOnHover !== 'boolean') return undefined
   if (raw.previewEnabled !== undefined && typeof raw.previewEnabled !== 'boolean') return undefined
   if (raw.windowDragMode !== undefined && !isWindowDragMode(raw.windowDragMode)) return undefined
-  if (raw.autoFocusOnHover === undefined && raw.previewEnabled === undefined && raw.windowDragMode === undefined) {
+  if (raw.returnToPreviousPanel !== undefined && typeof raw.returnToPreviousPanel !== 'boolean') return undefined
+  if (
+    raw.autoFocusOnHover === undefined
+    && raw.previewEnabled === undefined
+    && raw.windowDragMode === undefined
+    && raw.returnToPreviousPanel === undefined
+  ) {
     return undefined
   }
   return {
     ...(raw.autoFocusOnHover !== undefined ? { autoFocusOnHover: raw.autoFocusOnHover } : {}),
     ...(raw.previewEnabled !== undefined ? { previewEnabled: raw.previewEnabled } : {}),
     ...(raw.windowDragMode !== undefined ? { windowDragMode: raw.windowDragMode } : {}),
+    ...(raw.returnToPreviousPanel !== undefined ? { returnToPreviousPanel: raw.returnToPreviousPanel } : {}),
   }
 }
 
