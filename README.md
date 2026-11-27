@@ -29,8 +29,9 @@ Disable it in **Plugins** to unload and detach cleanly.
   and background preview, choose child-window drag behavior (**Locked** / **Free move** / **Drag DSH**),
   and add macOS apps by Spotlight name (for example `Finder`, `访达`, `Calculator`, `计算器`, `Cursor`, `WeChat`).
 - Each configured app appears as **Open <App>** directly below **Plugins** in the top-left sidebar with its macOS icon,
-  a live projection status dot when selected, and a hover-revealed **Release** icon button (`↗`) while associated
-  so you can stop window association cleanly at any time without closing the app.
+  a hollow status ring while recognized in the background that becomes a solid projection status dot when selected,
+  and a hover-revealed **Release** icon button (`↗`) while associated so you can stop window association cleanly
+  at any time without closing the app.
 - Click any launcher to open or attach
   that app's window full-bleed inside DSH's main screen area (automatically yielding top clearance only
   while the left sidebar is collapsed).

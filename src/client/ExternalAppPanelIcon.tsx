@@ -1,7 +1,8 @@
 /**
  * Sidebar navigation glyph for one configured macOS external app launcher,
- * overlaid with the live projection status indicator when the panel is active
- * and an inline Release button inside expanded sidebar rows when associated.
+ * overlaid with a hollow standby ring while recognized in the background or a
+ * solid projection status dot when active, plus an inline Release button inside
+ * expanded sidebar rows when associated.
  */
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
@@ -42,18 +43,25 @@ function isDarwinClient(): boolean {
   return typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform)
 }
 
-function dotColorForTone(tone: PanelStatusTone): string | null {
+interface StatusIndicatorStyle {
+  readonly kind: 'dot' | 'ring'
+  readonly color: string
+}
+
+function indicatorForTone(tone: PanelStatusTone): StatusIndicatorStyle | null {
   switch (tone) {
     case 'live':
-      return 'var(--dsw-alias-state-success, #22c55e)'
+      return { kind: 'dot', color: 'var(--dsw-alias-state-success, #22c55e)' }
     case 'active':
-      return 'var(--dsw-alias-state-business-primary, #3b82f6)'
+      return { kind: 'dot', color: 'var(--dsw-alias-state-business-primary, #3b82f6)' }
     case 'warn':
-      return 'var(--dsw-alias-state-warning, #f59e0b)'
+      return { kind: 'dot', color: 'var(--dsw-alias-state-warning, #f59e0b)' }
     case 'error':
-      return 'var(--dsw-alias-state-error, #ef4444)'
+      return { kind: 'dot', color: 'var(--dsw-alias-state-error, #ef4444)' }
     case 'attaching':
-      return 'var(--dsw-alias-label-tertiary, #9ca3af)'
+      return { kind: 'dot', color: 'var(--dsw-alias-label-tertiary, #9ca3af)' }
+    case 'recognized':
+      return { kind: 'ring', color: 'var(--dsw-alias-label-secondary, #6b7280)' }
     default:
       return null
   }
@@ -79,8 +87,10 @@ export function ExternalAppPanelIcon({
   const [releasing, setReleasing] = useState(false)
 
   const tone = statusToneForPanel(snapshot, sessionId, active)
-  const dotColor = dotColorForTone(tone)
-  const dotSize = size >= 20 ? 7 : 6
+  const indicator = indicatorForTone(tone)
+  const isRing = indicator?.kind === 'ring'
+  const indicatorSize = isRing ? (size >= 20 ? 8 : 7) : (size >= 20 ? 7 : 6)
+  const sidebarBackdrop = 'var(--dsw-alias-bg-sidebar, var(--dsw-alias-bg-base))'
   const canRelease = canReleasePanel(snapshot, sessionId)
 
   useEffect(() => {
@@ -193,7 +203,7 @@ export function ExternalAppPanelIcon({
             />
           </svg>
         )}
-        {dotColor !== null && tone !== null && (
+        {indicator !== null && tone !== null && (
           <span
             data-dsh-wp-status-dot={tone}
             aria-hidden="true"
@@ -201,11 +211,13 @@ export function ExternalAppPanelIcon({
               position: 'absolute',
               right: -1,
               bottom: -1,
-              width: dotSize,
-              height: dotSize,
+              boxSizing: 'border-box',
+              width: indicatorSize,
+              height: indicatorSize,
               borderRadius: '999px',
-              background: dotColor,
-              boxShadow: '0 0 0 1.5px var(--dsw-alias-bg-sidebar, var(--dsw-alias-bg-base))',
+              background: isRing ? sidebarBackdrop : indicator.color,
+              border: isRing ? `1.5px solid ${indicator.color}` : undefined,
+              boxShadow: `0 0 0 1.5px ${sidebarBackdrop}`,
               pointerEvents: 'none',
             }}
           />

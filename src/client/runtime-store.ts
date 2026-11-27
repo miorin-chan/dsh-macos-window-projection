@@ -7,7 +7,7 @@
 import type { ProjectionSnapshot } from '../lib/protocol.js'
 import type { WindowProjectionApi } from './api.js'
 
-export type PanelStatusTone = 'live' | 'active' | 'warn' | 'error' | 'attaching' | null
+export type PanelStatusTone = 'live' | 'active' | 'warn' | 'error' | 'attaching' | 'recognized' | null
 
 export interface ActivePanelActions {
   readonly sessionId: string
@@ -32,8 +32,12 @@ export function statusToneForPanel(
   sessionId: string,
   active: boolean,
 ): PanelStatusTone {
-  if (!active || snapshot === null || !snapshot.supported) return null
-  if (snapshot.session !== null && snapshot.session.sessionId !== sessionId) return null
+  if (snapshot === null || !snapshot.supported) return null
+  const recognized = canReleasePanel(snapshot, sessionId)
+  if (!active) return recognized ? 'recognized' : null
+  if (snapshot.session !== null && snapshot.session.sessionId !== sessionId) {
+    return recognized ? 'recognized' : null
+  }
 
   switch (snapshot.state) {
     case 'liveAttached':
@@ -48,7 +52,7 @@ export function statusToneForPanel(
     case 'error':
       return 'error'
     default:
-      return null
+      return recognized ? 'recognized' : null
   }
 }
 

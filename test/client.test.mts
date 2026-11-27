@@ -443,7 +443,73 @@ test('runtime store manages active actions safely and maps sidebar status tones'
     lastError: null,
   }
 
-  assert.equal(plugin.__test.statusToneForPanel(baseSnap, 'external-app:com.apple.finder', false), null)
+  assert.equal(plugin.__test.statusToneForPanel(null, 'external-app:com.apple.finder', false), null)
+  assert.equal(plugin.__test.statusToneForPanel(null, 'external-app:com.apple.finder', true), null)
+  assert.equal(plugin.__test.statusToneForPanel({ ...baseSnap, supported: false }, 'external-app:com.apple.finder', false), null)
+  assert.equal(plugin.__test.statusToneForPanel({ ...baseSnap, supported: false }, 'external-app:com.apple.finder', true), null)
+  assert.equal(plugin.__test.statusToneForPanel(baseSnap, 'external-app:com.apple.finder', false), 'recognized')
+  assert.equal(plugin.__test.statusToneForPanel(baseSnap, 'external-app:com.apple.calculator', false), null)
+  assert.equal(
+    plugin.__test.statusToneForPanel({
+      ...baseSnap,
+      state: 'idle',
+      session: null,
+      managedSessionIds: ['external-app:com.apple.finder'],
+    }, 'external-app:com.apple.finder', false),
+    'recognized',
+  )
+  assert.equal(
+    plugin.__test.statusToneForPanel({
+      ...baseSnap,
+      state: 'suspended',
+      session: null,
+      managedSessionIds: ['external-app:com.apple.finder'],
+    }, 'external-app:com.apple.finder', false),
+    'recognized',
+  )
+  assert.equal(
+    plugin.__test.statusToneForPanel({
+      ...baseSnap,
+      state: 'liveAttached',
+      managedSessionIds: ['external-app:com.apple.finder', 'external-app:com.apple.calculator'],
+    }, 'external-app:com.apple.calculator', false),
+    'recognized',
+  )
+  assert.equal(
+    plugin.__test.statusToneForPanel({
+      ...baseSnap,
+      state: 'liveAttached',
+      managedSessionIds: ['external-app:com.apple.finder', 'external-app:com.apple.calculator'],
+    }, 'external-app:com.apple.calculator', true),
+    'recognized',
+  )
+  assert.equal(
+    plugin.__test.statusToneForPanel({
+      ...baseSnap,
+      state: 'idle',
+      session: null,
+      managedSessionIds: ['external-app:com.apple.finder'],
+    }, 'external-app:com.apple.finder', true),
+    'recognized',
+  )
+  assert.equal(
+    plugin.__test.statusToneForPanel({
+      ...baseSnap,
+      state: 'idle',
+      session: null,
+      managedSessionIds: [],
+    }, 'external-app:com.apple.finder', true),
+    null,
+  )
+  assert.equal(
+    plugin.__test.statusToneForPanel({
+      ...baseSnap,
+      state: 'idle',
+      session: null,
+      managedSessionIds: [],
+    }, 'external-app:com.apple.finder', false),
+    null,
+  )
   assert.equal(plugin.__test.statusToneForPanel(baseSnap, 'external-app:com.apple.finder', true), 'live')
   assert.equal(plugin.__test.statusToneForPanel(baseSnap, 'external-app:com.apple.calculator', true), null)
   assert.equal(plugin.__test.statusToneForPanel({ ...baseSnap, state: 'hostActive' }, 'external-app:com.apple.finder', true), 'active')
@@ -452,6 +518,7 @@ test('runtime store manages active actions safely and maps sidebar status tones'
   assert.equal(plugin.__test.statusToneForPanel({ ...baseSnap, state: 'suspended' }, 'external-app:com.apple.finder', true), 'warn')
   assert.equal(plugin.__test.statusToneForPanel({ ...baseSnap, state: 'error' }, 'external-app:com.apple.finder', true), 'error')
   assert.equal(plugin.__test.statusToneForPanel({ ...baseSnap, state: 'detached', session: null }, 'external-app:com.apple.finder', true), null)
+  assert.equal(plugin.__test.statusToneForPanel({ ...baseSnap, state: 'detached', session: null }, 'external-app:com.apple.finder', false), null)
 
   assert.equal(plugin.__test.canReleasePanel(null, 'external-app:com.apple.finder'), false)
   assert.equal(plugin.__test.canReleasePanel({ ...baseSnap, supported: false }, 'external-app:com.apple.finder'), false)
