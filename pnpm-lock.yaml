@@ -36,8 +36,8 @@ importers:
         specifier: 0.2.2-rc.5
         version: 0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)
       '@miorin/dsh-plugin-knobs-ui':
-        specifier: 0.1.0
-        version: 0.1.0(react@18.3.1)
+        specifier: 0.1.1
+        version: 0.1.1(react@18.3.1)
       '@types/node':
         specifier: 22.20.5
         version: 22.20.5
@@ -296,11 +296,11 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@miorin/dsh-plugin-knobs-ui@0.1.0':
-    resolution: {integrity: sha512-vIPLNMo0011a8c0ULRcK2x5s+mU8oVyKmIekKh1qu7r+757jZOKQkjDesJRwZWI+4I9W96IhYfxy86XnOz4prw==}
+  '@miorin/dsh-plugin-knobs-ui@0.1.1':
+    resolution: {integrity: sha512-Qt44C0qOtBZEef1gZFerf6ea1VtnUEudSwf8Izxt6G3Kld8mLteFojWUJ2T0keA9I3CO6r71LijmW90yG/aJDg==}
     engines: {node: ^22.18.0 || >=24.11.0}
     peerDependencies:
-      react: ^18.3.0
+      react: ^18.3.0 || ^19.0.0
 
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
@@ -500,7 +500,7 @@ snapshots:
   '@esbuild/win32-x64@0.28.2':
     optional: true
 
-  '@miorin/dsh-plugin-knobs-ui@0.1.0(react@18.3.1)':
+  '@miorin/dsh-plugin-knobs-ui@0.1.1(react@18.3.1)':
     dependencies:
       react: 18.3.1
 
