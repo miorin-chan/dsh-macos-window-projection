@@ -27,7 +27,6 @@
     "client.js",
     "lib",
     "native/bin",
-    "native/swift-helper",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
@@ -38,11 +37,7 @@
     "docs/README.md",
     "docs/DETAIL.md",
     "docs/DETAIL.zh.md",
-    "README.zh.md",
-    "src",
-    "scripts",
-    "tsconfig.json",
-    "tsconfig.tools.json"
+    "README.zh.md"
   ],
   "engines": {
     "dsh": ">=0.2.2-rc.5",
