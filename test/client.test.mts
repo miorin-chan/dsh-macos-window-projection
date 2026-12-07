@@ -1345,3 +1345,31 @@ test('pushes configured apps on macOS startup and re-syncs roster changes into r
     }
   }
 })
+
+test('apply ignores non-option SyncedConfig proxies passed by DSH 0.2.3 client boot', () => {
+  const { ctx, effects } = fakeContext('zh')
+  const syncedConfigProxy = new Proxy({}, {
+    get(_target, prop) {
+      if (typeof prop === 'symbol') return undefined
+      return new Proxy({}, {})
+    },
+  })
+  const prevDoc = (globalThis as unknown as { document?: unknown }).document
+  ;(globalThis as unknown as { document?: unknown }).document = {
+    dataset: { platform: 'darwin' },
+    documentElement: { dataset: { platform: 'darwin' } },
+    head: null,
+  }
+  try {
+    assert.doesNotThrow(() => {
+      plugin.apply(ctx, syncedConfigProxy as never)
+    })
+    for (const effect of effects.reverse()) effect.dispose()
+  } finally {
+    if (prevDoc === undefined) {
+      delete (globalThis as unknown as { document?: unknown }).document
+    } else {
+      ;(globalThis as unknown as { document?: unknown }).document = prevDoc
+    }
+  }
+})

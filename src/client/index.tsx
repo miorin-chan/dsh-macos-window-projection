@@ -130,8 +130,32 @@ interface MountedAppEntry {
   readonly dispose: () => void
 }
 
-function readableStorage(explicit?: Storage): Storage | undefined {
-  if (explicit !== undefined) return explicit
+function isStorageLike(value: unknown): value is Storage {
+  return typeof value === 'object'
+    && value !== null
+    && typeof (value as Partial<Storage>).getItem === 'function'
+    && typeof (value as Partial<Storage>).setItem === 'function'
+}
+
+function isRuntimeStoreLike(value: unknown): value is ProjectionRuntimeStore {
+  return typeof value === 'object'
+    && value !== null
+    && typeof (value as Partial<ProjectionRuntimeStore>).ensureSubscribed === 'function'
+    && typeof (value as Partial<ProjectionRuntimeStore>).getSnapshot === 'function'
+    && typeof (value as Partial<ProjectionRuntimeStore>).subscribe === 'function'
+    && typeof (value as Partial<ProjectionRuntimeStore>).dispose === 'function'
+}
+
+function isWindowProjectionApiLike(value: unknown): value is WindowProjectionApi {
+  return typeof value === 'object'
+    && value !== null
+    && typeof (value as Partial<WindowProjectionApi>).status === 'function'
+    && typeof (value as Partial<WindowProjectionApi>).detach === 'function'
+    && typeof (value as Partial<WindowProjectionApi>).subscribe === 'function'
+}
+
+function readableStorage(explicit?: unknown): Storage | undefined {
+  if (isStorageLike(explicit)) return explicit
   try {
     return typeof window !== 'undefined' ? window.localStorage : undefined
   } catch {
@@ -153,11 +177,15 @@ function isDarwinDesktop(): boolean {
 }
 
 export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
-  const storage = readableStorage(options.storage)
+  const storage = readableStorage(options?.storage)
   const store = createAppStore(storage)
   const preferences = createPreferencesStore(storage)
-  const runtimeStore = options.runtimeStore ?? createProjectionRuntimeStore()
-  const api = options.api ?? createWindowProjectionApi()
+  const runtimeStore = isRuntimeStoreLike(options?.runtimeStore)
+    ? options.runtimeStore
+    : createProjectionRuntimeStore()
+  const api = isWindowProjectionApiLike(options?.api)
+    ? options.api
+    : createWindowProjectionApi()
 
   ctx.effect(() => ctx.locale.register(NS, LABELS), `${NS}: locale`)
   ctx.effect(() => () => {
