@@ -5,6 +5,7 @@
     {
       "id": "detail",
       "control": "detail",
+      "group": "@miorin/dsh-atlas-profile#misc",
       "title": {
         "de": "Externe macOS-App öffnen",
         "en": "Open macOS external apps",
