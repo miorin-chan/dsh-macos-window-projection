@@ -7,7 +7,7 @@
 
 ## 运行要求与安装
 
-- 本机 macOS 上的 DeepSeek Harness `0.2.2-rc.5` 或更新版本（远端浏览器会话会自动屏蔽桌面窗口控制）。
+- 本机 macOS 上的 DeepSeek Harness 桌面端（远端浏览器会话会自动屏蔽桌面窗口控制）。
 - 源码构建需具备 Xcode Command Line Tools（`swiftc`）。
 - 需要 macOS **辅助功能** 权限；开启后台静态预览时另需 **屏幕录制** 权限。
 

@@ -7,7 +7,7 @@ in the left sidebar, and operate their live windows 1:1 inside DeepSeek Harness.
 
 ## Requirements and install
 
-- Local macOS Desktop with DeepSeek Harness `0.2.2-rc.5` or newer (remote browser sessions disable projection).
+- Local macOS DeepSeek Harness Desktop (remote browser sessions disable projection).
 - Xcode Command Line Tools (`swiftc`) when building from source.
 - macOS **Accessibility** permission (required) and optional **Screen Recording** permission
   (for background static previews).
