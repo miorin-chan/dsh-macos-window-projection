@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "owner": "@miorin/dsh-macos-window-projection",
+  "items": [
+    {
+      "id": "detail",
+      "control": "detail",
+      "title": {
+        "de": "Externe macOS-App öffnen",
+        "en": "Open macOS external apps",
+        "es": "Abrir apps externas de macOS",
+        "fr": "Ouvrir des apps macOS externes",
+        "ja": "macOS 外部アプリを開く",
+        "pt": "Abrir apps externos do macOS",
+        "ru": "Внешние приложения macOS",
+        "zh": "打开 macOS 外部应用"
+      }
+    }
+  ]
+}
