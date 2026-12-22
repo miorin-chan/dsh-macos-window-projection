@@ -22,6 +22,7 @@ import { APPS_STORAGE_KEY, createAppStore, type AppStore } from './app-store.js'
 import { ExternalAppPage } from './ExternalAppPage.js'
 import { ExternalAppPanelIcon } from './ExternalAppPanelIcon.js'
 import { LABELS, type ExternalAppLocaleKey } from './locales.js'
+import { createOptionsDelivery } from './options-delivery.js'
 import { isDarwinDesktop } from './platform.js'
 import {
   createPreferencesStore,
@@ -180,6 +181,7 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
   const api = isWindowProjectionApiLike(options?.api)
     ? options.api
     : createWindowProjectionApi()
+  const delivery = createOptionsDelivery(preferences, api)
 
   ctx.effect(() => ctx.locale.register(NS, LABELS), `${NS}: locale`)
   ctx.effect(() => () => {
@@ -204,7 +206,7 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
       key: BUNDLE_ID,
       locale: NS,
     }, (props: PropsRuntime<typeof CONFIG_SLOT> & PropsLocale<typeof NS>) =>
-      createElement(AppListSettings, { ...props, store, preferences, api }))),
+      createElement(AppListSettings, { ...props, store, preferences, delivery, api }))),
     `${NS}: settings`,
   )
 
@@ -228,7 +230,7 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
         if (event.key === PREFERENCES_STORAGE_KEY || event.key === null) {
           preferences.sync()
           if (isDarwinDesktop()) {
-            void api.setOptions(preferences.getSnapshot()).catch(() => {})
+            void delivery.send()
           }
         }
       }
@@ -310,6 +312,7 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
         windowDragMode: prefs.windowDragMode,
         returnToPreviousPanel: prefs.returnToPreviousPanel,
       }).then((snap) => {
+        delivery.delivered(prefs)
         if (!disposed && gen === syncGeneration) {
           runtimeStore.publish(snap)
         }
@@ -462,6 +465,7 @@ export const __test = {
   createAppStore,
   PREFERENCES_STORAGE_KEY,
   createPreferencesStore,
+  createOptionsDelivery,
   createProjectionRuntimeStore,
   createSessionFocusBridge,
   KEEP_ALIVE_SOURCE,

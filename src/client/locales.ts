@@ -2,7 +2,9 @@
  * Eight-locale UI dictionary for `@miorin/dsh-macos-window-projection`.
  */
 
-export const LABELS = {
+import { withKnobsLabels } from '@miorin/dsh-plugin-knobs-ui'
+
+export const LABELS = withKnobsLabels({
   en: {
     panel: 'Open macOS external apps',
     openApp: 'Open {name}',
@@ -72,6 +74,8 @@ export const LABELS = {
     settingDragModeLock: 'Locked',
     settingDragModeFree: 'Free move',
     settingDragModeMoveHost: 'Drag DSH',
+    settingUndelivered: 'Saved, but the change did not reach DSH, so it may not take effect yet.',
+    settingRetry: 'Retry',
   },
   zh: {
     panel: '打开 macOS 外部应用',
@@ -142,6 +146,8 @@ export const LABELS = {
     settingDragModeLock: '纹丝不动',
     settingDragModeFree: '自由移动',
     settingDragModeMoveHost: '拖动父窗口',
+    settingUndelivered: '已保存，但未能送达 DSH，暂时可能不会生效。',
+    settingRetry: '重试',
   },
   ja: {
     panel: 'macOS 外部アプリを開く',
@@ -212,6 +218,8 @@ export const LABELS = {
     settingDragModeLock: '完全固定',
     settingDragModeFree: '自由移動',
     settingDragModeMoveHost: '親ウィンドウ移動',
+    settingUndelivered: '保存しましたが、変更が DSH に届かなかったため、まだ反映されていない可能性があります。',
+    settingRetry: '再試行',
   },
   de: {
     panel: 'Externe macOS-App öffnen',
@@ -282,6 +290,8 @@ export const LABELS = {
     settingDragModeLock: 'Fixiert',
     settingDragModeFree: 'Frei bewegen',
     settingDragModeMoveHost: 'DSH mitziehen',
+    settingUndelivered: 'Gespeichert, aber die Änderung hat DSH nicht erreicht und wirkt möglicherweise noch nicht.',
+    settingRetry: 'Erneut versuchen',
   },
   es: {
     panel: 'Abrir apps externas de macOS',
@@ -352,6 +362,8 @@ export const LABELS = {
     settingDragModeLock: 'Fija',
     settingDragModeFree: 'Movimiento libre',
     settingDragModeMoveHost: 'Arrastrar DSH',
+    settingUndelivered: 'Guardado, pero el cambio no llegó a DSH, así que puede que aún no tenga efecto.',
+    settingRetry: 'Reintentar',
   },
   fr: {
     panel: 'Ouvrir des apps macOS externes',
@@ -422,6 +434,8 @@ export const LABELS = {
     settingDragModeLock: 'Verrouillée',
     settingDragModeFree: 'Libre',
     settingDragModeMoveHost: 'Déplacer DSH',
+    settingUndelivered: 'Enregistré, mais la modification n’est pas parvenue à DSH et n’a peut-être pas encore d’effet.',
+    settingRetry: 'Réessayer',
   },
   pt: {
     panel: 'Abrir apps externos do macOS',
@@ -492,6 +506,8 @@ export const LABELS = {
     settingDragModeLock: 'Travada',
     settingDragModeFree: 'Movimento livre',
     settingDragModeMoveHost: 'Arrastar DSH',
+    settingUndelivered: 'Salvo, mas a alteração não chegou ao DSH e talvez ainda não tenha efeito.',
+    settingRetry: 'Tentar novamente',
   },
   ru: {
     panel: 'Внешние приложения macOS',
@@ -562,7 +578,9 @@ export const LABELS = {
     settingDragModeLock: 'Фиксация',
     settingDragModeFree: 'Свободно',
     settingDragModeMoveHost: 'Двигать DSH',
+    settingUndelivered: 'Сохранено, но изменение не дошло до DSH и, возможно, ещё не действует.',
+    settingRetry: 'Повторить',
   },
-} as const
+} as const)
 
 export type ExternalAppLocaleKey = keyof typeof LABELS.en

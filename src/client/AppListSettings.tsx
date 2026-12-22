@@ -22,11 +22,12 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { KnobItem, KnobRow, KnobsPanel } from '@miorin/dsh-plugin-knobs-ui'
+import { KNOBS_LINK_BUTTON_CLASS, KnobItem, KnobRow, KnobsPanel, type KnobFeedback } from '@miorin/dsh-plugin-knobs-ui'
 import type { PermissionStatus, WindowDragMode } from '../lib/protocol.js'
 import { ProjectionApiError, type WindowProjectionApi } from './api.js'
 import type { AppStore } from './app-store.js'
 import type { ExternalAppLocaleKey } from './locales.js'
+import type { OptionKey, OptionsDelivery } from './options-delivery.js'
 import { isDarwinDesktop } from './platform.js'
 import type { PreferencesStore } from './preferences.js'
 
@@ -240,8 +241,33 @@ const SETTINGS_CSS = `
 export type AppListSettingsProps = PropsRuntime<'plugins.bundle.config'> & PropsLocale<'dsh-macos-window-projection'> & {
   readonly store: AppStore
   readonly preferences: PreferencesStore
+  readonly delivery: OptionsDelivery
   readonly api: WindowProjectionApi
 }
+
+const FOCUS_SWITCHES = [
+  {
+    key: 'autoFocusOnHover',
+    marker: 'data-dsh-wp-auto-focus',
+    label: 'settingAutoFocusLabel',
+    description: 'settingAutoFocusDesc',
+    setter: 'setAutoFocusOnHover',
+  },
+  {
+    key: 'returnToPreviousPanel',
+    marker: 'data-dsh-wp-return-previous',
+    label: 'settingReturnPreviousLabel',
+    description: 'settingReturnPreviousDesc',
+    setter: 'setReturnToPreviousPanel',
+  },
+  {
+    key: 'previewEnabled',
+    marker: 'data-dsh-wp-preview-toggle',
+    label: 'settingPreviewLabel',
+    description: 'settingPreviewDesc',
+    setter: 'setPreviewEnabled',
+  },
+] as const
 
 function DefaultAppGlyph(): ReactNode {
   return (
@@ -257,10 +283,12 @@ export function AppListSettings({
   t,
   store,
   preferences,
+  delivery,
   api,
 }: AppListSettingsProps): ReactNode {
   const apps = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
   const prefs = useSyncExternalStore(preferences.subscribe, preferences.getSnapshot, preferences.getSnapshot)
+  const undelivered = useSyncExternalStore(delivery.subscribe, delivery.getSnapshot, delivery.getSnapshot)
   const [query, setQuery] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [errorText, setErrorText] = useState<string | null>(null)
@@ -366,6 +394,25 @@ export function AppListSettings({
     }
   }
 
+  const deliveryFeedback = (key: OptionKey): KnobFeedback | undefined => undelivered?.key !== key ? undefined : {
+    id: `dsh-wp-undelivered-${key}`,
+    tone: 'alert',
+    text: (
+      <>
+        {t('settingUndelivered')}
+        <button
+          type="button"
+          className={KNOBS_LINK_BUTTON_CLASS}
+          disabled={undelivered.retrying}
+          data-dsh-wp-retry=""
+          onClick={() => { void delivery.send() }}
+        >
+          {t('settingRetry')}
+        </button>
+      </>
+    ),
+  }
+
   const axGranted = permissions?.accessibility === true
   const screenGranted = permissions?.screenRecording === true
 
@@ -453,77 +500,34 @@ export function AppListSettings({
         <KnobsPanel
           scope="@miorin/dsh-macos-window-projection"
           heading={t('settingFocusTitle')}
+          note={t('localOnly')}
           keepHeadingInAggregate
           data-dsh-wp-focus-settings=""
         >
-          <KnobRow
-            wrap="wide"
-            data-dsh-wp-auto-focus=""
-            title={t('settingAutoFocusLabel')}
-            onTitleClick={() => {
-              const next = !prefs.autoFocusOnHover
-              preferences.setAutoFocusOnHover(next)
-              void api.setOptions({ autoFocusOnHover: next }).catch(() => {})
-            }}
-            description={t('settingAutoFocusDesc')}
-            control={(
-              <Switch
-                checked={prefs.autoFocusOnHover}
-                label={t('settingAutoFocusLabel')}
-                onChange={(next) => {
-                  preferences.setAutoFocusOnHover(next)
-                  void api.setOptions({ autoFocusOnHover: next }).catch(() => {})
-                }}
+          {FOCUS_SWITCHES.map(({ key, marker, label, description, setter }) => {
+            const change = (next: boolean) => {
+              preferences[setter](next)
+              void delivery.send(key)
+            }
+            return (
+              <KnobRow
+                key={key}
+                wrap="wide"
+                {...{ [marker]: '' }}
+                title={t(label)}
+                onTitleClick={() => { change(!prefs[key]) }}
+                description={t(description)}
+                feedback={deliveryFeedback(key)}
+                control={<Switch checked={prefs[key]} label={t(label)} onChange={change} />}
               />
-            )}
-          />
-          <KnobRow
-            wrap="wide"
-            data-dsh-wp-return-previous=""
-            title={t('settingReturnPreviousLabel')}
-            onTitleClick={() => {
-              const next = !prefs.returnToPreviousPanel
-              preferences.setReturnToPreviousPanel(next)
-              void api.setOptions({ returnToPreviousPanel: next }).catch(() => {})
-            }}
-            description={t('settingReturnPreviousDesc')}
-            control={(
-              <Switch
-                checked={prefs.returnToPreviousPanel}
-                label={t('settingReturnPreviousLabel')}
-                onChange={(next) => {
-                  preferences.setReturnToPreviousPanel(next)
-                  void api.setOptions({ returnToPreviousPanel: next }).catch(() => {})
-                }}
-              />
-            )}
-          />
-          <KnobRow
-            wrap="wide"
-            data-dsh-wp-preview-toggle=""
-            title={t('settingPreviewLabel')}
-            onTitleClick={() => {
-              const next = !prefs.previewEnabled
-              preferences.setPreviewEnabled(next)
-              void api.setOptions({ previewEnabled: next }).catch(() => {})
-            }}
-            description={t('settingPreviewDesc')}
-            control={(
-              <Switch
-                checked={prefs.previewEnabled}
-                label={t('settingPreviewLabel')}
-                onChange={(next) => {
-                  preferences.setPreviewEnabled(next)
-                  void api.setOptions({ previewEnabled: next }).catch(() => {})
-                }}
-              />
-            )}
-          />
+            )
+          })}
           <KnobRow
             wrap="wide"
             data-dsh-wp-drag-mode=""
             title={t('settingDragModeLabel')}
             description={t('settingDragModeDesc')}
+            feedback={deliveryFeedback('windowDragMode')}
             control={(
               <SegmentedControl<WindowDragMode>
                 id="dsh-wp-drag-mode"
@@ -536,7 +540,7 @@ export function AppListSettings({
                 ]}
                 onChange={(next) => {
                   preferences.setWindowDragMode(next)
-                  void api.setOptions({ windowDragMode: next }).catch(() => {})
+                  void delivery.send('windowDragMode')
                 }}
               />
             )}

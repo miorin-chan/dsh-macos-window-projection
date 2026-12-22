@@ -28,6 +28,12 @@ let registration: {
         setReturnToPreviousPanel(enabled: boolean): void
         sync(): void
       }
+      createOptionsDelivery: (preferences: unknown, api: { setOptions: (options: unknown) => Promise<unknown> }) => {
+        getSnapshot(): { key: string; retrying: boolean } | null
+        subscribe(listener: () => void): () => void
+        send(changed?: string): Promise<void>
+        delivered(options: unknown): void
+      }
       createProjectionRuntimeStore: () => {
         getSnapshot(): unknown
         getActiveActions(): { sessionId: string; appName: string; realign: () => Promise<void>; popOut: () => Promise<void> } | null
@@ -1580,5 +1586,126 @@ test('skips projection requests and unusable settings in macOS web browsers and 
     } else {
       Object.defineProperty(globalThis, 'navigator', prevNavigatorDesc)
     }
+  }
+})
+
+test('remembers a preference the Host did not receive until a later request delivers it', async () => {
+  const { createPreferencesStore, createOptionsDelivery } = registration!.factory(() => ({})).__test
+  const preferences = createPreferencesStore(makeMemoryStorage())
+  const requests: { readonly options: unknown; readonly settle: (ok: boolean) => void }[] = []
+  const delivery = createOptionsDelivery(preferences, {
+    setOptions: options => new Promise((resolve, reject) => {
+      requests.push({ options, settle: ok => { ok ? resolve({ ok: true }) : reject(new Error('offline')) } })
+    }),
+  })
+  const change = (enabled: boolean) => {
+    preferences.setPreviewEnabled(enabled)
+    return delivery.send('previewEnabled')
+  }
+
+  const lost = change(true)
+  requests[0]!.settle(false)
+  await lost
+  assert.deepEqual(delivery.getSnapshot(), { key: 'previewEnabled', retrying: false })
+
+  // A failed retry keeps the notice, and the next change carries the lost one along.
+  const retry = delivery.send()
+  assert.deepEqual(delivery.getSnapshot(), { key: 'previewEnabled', retrying: true })
+  requests[1]!.settle(false)
+  await retry
+  assert.deepEqual(delivery.getSnapshot(), { key: 'previewEnabled', retrying: false })
+  preferences.setWindowDragMode('free')
+  const next = delivery.send('windowDragMode')
+  assert.deepEqual(requests[2]!.options, {
+    autoFocusOnHover: true, previewEnabled: true, windowDragMode: 'free', returnToPreviousPanel: false,
+  })
+  requests[2]!.settle(true)
+  await next
+  assert.equal(delivery.getSnapshot(), null)
+
+  // Only the outcome for the current preferences counts, whichever request settles last.
+  const stale = change(false)
+  const current = change(true)
+  requests[4]!.settle(true)
+  await current
+  requests[3]!.settle(false)
+  await stale
+  assert.equal(delivery.getSnapshot(), null, 'a superseded failure raises no notice')
+  const superseded = change(false)
+  const failing = change(true)
+  requests[6]!.settle(false)
+  await failing
+  requests[5]!.settle(true)
+  await superseded
+  assert.equal(delivery.getSnapshot()?.key, 'previewEnabled', 'a superseded success hides no notice')
+
+  // An app sync delivers the same options, but only if they are still current.
+  delivery.delivered({ ...preferences.getSnapshot() })
+  assert.notEqual(delivery.getSnapshot(), null)
+  delivery.delivered(preferences.getSnapshot())
+  assert.equal(delivery.getSnapshot(), null)
+})
+
+test('the focus settings say where they are saved and offer a retry when the Host does not receive a change', async () => {
+  const prevDoc = (globalThis as unknown as { document?: unknown }).document
+  ;(globalThis as unknown as { document: unknown }).document = {
+    documentElement: { dataset: { platform: 'darwin' }, getAttribute: () => null },
+  }
+  try {
+    const { renderedPlugin, collectText } = loadPluginWithRenderProbe()
+    const { ctx, effects, slots } = fakeContext('zh')
+    const runtimeStore = renderedPlugin.__test.createProjectionRuntimeStore()
+    let online = false
+    const sent: Record<string, unknown>[] = []
+    renderedPlugin.apply(ctx, {
+      storage: makeMemoryStorage(),
+      runtimeStore,
+      api: {
+        status: async () => idleDarwinSnapshot(),
+        subscribe: () => () => {},
+        detach: async () => idleDarwinSnapshot(),
+        setOptions: async (options: Record<string, unknown>) => {
+          sent.push(options)
+          if (!online) throw new Error('offline')
+          return { ok: true }
+        },
+      },
+    })
+    const translate = ctx.locale.bind('dsh-macos-window-projection')
+    const settings = slots.get('plugins.bundle.config')![0]!.component as (p: Record<string, unknown>) => unknown
+    const render = () => settings({ view: 'page', t: translate })
+    const find = (tree: unknown, matches: (props: Record<string, unknown>) => boolean): Record<string, unknown> | undefined => {
+      if (Array.isArray(tree)) return tree.map(child => find(child, matches)).find(found => found !== undefined)
+      if (tree === null || typeof tree !== 'object') return undefined
+      const { type, props = {} } = tree as { type?: unknown; props?: Record<string, unknown> }
+      if (matches(props)) return props
+      const nested = [props.children, props.control]
+      if (typeof type === 'function') nested.push((type as (p: unknown) => unknown)(props))
+      return find(nested, matches)
+    }
+    const settle = () => new Promise(resolve => setImmediate(resolve))
+    const notice = translate('settingUndelivered')
+
+    assert.ok(collectText(render()).includes(translate('localOnly')))
+    assert.ok(!collectText(render()).includes(notice))
+
+    const toggle = find(render(), props => props.label === translate('settingAutoFocusLabel') && 'checked' in props)!
+    assert.equal(toggle.checked, true)
+    ;(toggle.onChange as (next: boolean) => void)(false)
+    await settle()
+    assert.ok(collectText(render()).includes(notice), 'a lost change is reported')
+
+    online = true
+    const retry = find(render(), props => 'data-dsh-wp-retry' in props)!
+    ;(retry.onClick as () => void)()
+    await settle()
+    assert.ok(!collectText(render()).includes(notice), 'a delivered retry clears the report')
+    assert.deepEqual(sent.map(options => options.autoFocusOnHover), [false, false])
+
+    for (const effect of effects) effect.dispose()
+    runtimeStore.dispose()
+  } finally {
+    if (prevDoc === undefined) delete (globalThis as unknown as { document?: unknown }).document
+    else (globalThis as unknown as { document?: unknown }).document = prevDoc
   }
 })
