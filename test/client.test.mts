@@ -5,6 +5,7 @@ let registration: {
   id: string
   factory: (require: (id: string) => unknown) => {
     inject: string[]
+    FINDER_HYDRATION_DELAY_MS: number
     apply: (ctx: unknown, options?: unknown) => void
     __test: {
       APPS_STORAGE_KEY: string
@@ -1365,6 +1366,324 @@ test('apply ignores non-option SyncedConfig proxies passed by DSH 0.2.3 client b
       plugin.apply(ctx, syncedConfigProxy as never)
     })
     for (const effect of effects.reverse()) effect.dispose()
+  } finally {
+    if (prevDoc === undefined) {
+      delete (globalThis as unknown as { document?: unknown }).document
+    } else {
+      ;(globalThis as unknown as { document?: unknown }).document = prevDoc
+    }
+  }
+})
+
+function idleDarwinSnapshot(managedSessionIds: readonly string[] = []) {
+  return {
+    supported: true,
+    platform: 'darwin',
+    state: 'idle',
+    permissions: { accessibility: true, screenRecording: false },
+    dshPid: 1000,
+    dshWindowFound: true,
+    session: null,
+    managedSessionIds,
+    minSize: null,
+    previewFrame: null,
+    lastError: null,
+  }
+}
+
+function loadPluginWithRenderProbe() {
+  const pendingEffects: (() => void)[] = []
+  const node = (type: unknown, props: Record<string, unknown> | null) => ({ type, props: props ?? {} })
+  const primitive = (props?: { children?: unknown }) => props?.children ?? null
+  const renderedPlugin = registration!.factory((id) => {
+    if (id === 'react/jsx-runtime') return { jsx: node, jsxs: node, Fragment: Symbol('Fragment') }
+    if (id === 'react-dom') return { createPortal: (v: unknown) => v }
+    if (id === 'react') {
+      return {
+        createElement: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) =>
+          node(type, { ...(props ?? {}), ...(children.length > 0 ? { children } : {}) }),
+        useCallback: (fn: unknown) => fn,
+        useEffect: (fn: () => void) => { pendingEffects.push(fn) },
+        useMemo: (fn: () => unknown) => fn(),
+        useRef: (v: unknown) => ({ current: v }),
+        useState: (v: unknown) => [typeof v === 'function' ? (v as () => unknown)() : v, () => {}],
+        useSyncExternalStore: (_sub: unknown, getSnap: () => unknown) => getSnap(),
+      }
+    }
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') {
+      return new Proxy({}, { get: () => primitive })
+    }
+    throw new Error(`Unexpected runtime require: ${id}`)
+  })
+
+  const collectText = (tree: unknown): string => {
+    if (typeof tree === 'string' || typeof tree === 'number') return String(tree)
+    if (Array.isArray(tree)) return tree.map(collectText).join(' ')
+    if (tree !== null && typeof tree === 'object') {
+      const el = tree as { type?: unknown; props?: Record<string, unknown> }
+      if (typeof el.type === 'function') return collectText((el.type as (p: unknown) => unknown)(el.props ?? {}))
+      if (el.props !== undefined) {
+        return ['children', 'heading', 'title', 'description']
+          .map((key) => collectText(el.props![key]))
+          .join(' ')
+      }
+    }
+    return ''
+  }
+
+  const flushEffects = () => {
+    const cleanups: (() => void)[] = []
+    for (const run of pendingEffects.splice(0)) {
+      const cleanup = run()
+      if (typeof cleanup === 'function') cleanups.push(cleanup)
+    }
+    return () => {
+      for (const cleanup of cleanups) cleanup()
+    }
+  }
+
+  return { renderedPlugin, collectText, flushEffects }
+}
+
+test('skips startup projection requests in macOS web browsers and non-darwin desktops while preserving sidebar entries and guidance', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const prevWindow = (globalThis as unknown as { window: Record<string, unknown> }).window
+  const prevDoc = (globalThis as unknown as { document?: unknown }).document
+  const prevNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+
+  prevWindow.addEventListener = () => {}
+  prevWindow.removeEventListener = () => {}
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { platform: 'MacIntel' },
+    configurable: true,
+    enumerable: true,
+  })
+
+  const environments: readonly { readonly label: string; readonly dataset: Record<string, string | undefined> }[] = [
+    { label: 'macOS web browser (no data-platform)', dataset: {} },
+    { label: 'Windows DSH desktop', dataset: { platform: 'win32' } },
+    { label: 'Linux DSH desktop', dataset: { platform: 'linux' } },
+  ]
+
+  try {
+    for (const env of environments) {
+      ;(globalThis as unknown as { document: unknown }).document = {
+        documentElement: { dataset: env.dataset, getAttribute: () => null },
+      }
+      const { renderedPlugin, collectText, flushEffects } = loadPluginWithRenderProbe()
+      const storage = makeMemoryStorage()
+      const { ctx, effects, slots } = fakeContext('zh')
+      const runtimeStore = renderedPlugin.__test.createProjectionRuntimeStore()
+      const calls: string[] = []
+      const fakeApi = {
+        status: async () => { calls.push('status'); return idleDarwinSnapshot() },
+        connect: async () => { calls.push('connect'); return idleDarwinSnapshot() },
+        subscribe: () => { calls.push('subscribe'); return () => {} },
+        requestPermissions: async () => idleDarwinSnapshot(),
+        setOptions: async () => { calls.push('setOptions'); return { ok: true } },
+        detach: async () => { calls.push('detach'); return idleDarwinSnapshot() },
+        resolveApp: async () => { calls.push('resolveApp'); return { found: false, query: 'Finder' } },
+        syncApps: async () => { calls.push('syncApps'); return idleDarwinSnapshot() },
+      }
+
+      renderedPlugin.apply(ctx, { storage, api: fakeApi, runtimeStore })
+      t.mock.timers.tick(renderedPlugin.FINDER_HYDRATION_DELAY_MS + 500)
+      await Promise.resolve()
+
+      const sidebarEntries = slots.get('sidebar.panellist') ?? []
+      const mainEntries = slots.get('main') ?? []
+      const configEntries = slots.get('plugins.bundle.config') ?? []
+      assert.equal(sidebarEntries.length, 1, env.label)
+      assert.equal(sidebarEntries[0]!.options.id, 'external-app:com.apple.finder', env.label)
+      assert.equal(mainEntries.length, 1, env.label)
+      assert.equal(configEntries.length, 1, env.label)
+      assert.deepEqual(calls, [], `${env.label}: expected zero startup projection calls`)
+
+      const translate = ctx.locale.bind('dsh-macos-window-projection')
+
+      // Sidebar launcher icon must not subscribe to SSE in unsupported environments.
+      collectText((sidebarEntries[0]!.component as (p: Record<string, unknown>) => unknown)({ size: 16, active: false, t: translate }))
+      flushEffects()()
+      assert.deepEqual(calls, [], `${env.label}: sidebar icon must not subscribe`)
+
+      // Main panel shows desktop-only guidance without firing host requests.
+      const mainText = collectText((mainEntries[0]!.component as (p: Record<string, unknown>) => unknown)({ t: translate }))
+      flushEffects()()
+      assert.ok(mainText.includes(translate('hintDesktopOnlyTitle')), `${env.label}: missing desktop-only title`)
+      assert.ok(mainText.includes(translate('hintDesktopOnlyDesc')), `${env.label}: missing desktop-only desc`)
+      assert.deepEqual(calls, [], `${env.label}: main panel must skip host requests`)
+
+      // Plugin details shows desktop-only permission guidance without calling status/SSE.
+      const settingsText = collectText((configEntries[0]!.component as (p: Record<string, unknown>) => unknown)({ view: 'page', t: translate }))
+      flushEffects()()
+      assert.ok(settingsText.includes(translate('settingPermDesktopOnly')), `${env.label}: missing permission guidance`)
+      assert.deepEqual(calls, [], `${env.label}: settings page must skip status/SSE`)
+
+      for (const effect of effects) effect.dispose()
+      runtimeStore.dispose()
+    }
+  } finally {
+    delete prevWindow.addEventListener
+    delete prevWindow.removeEventListener
+    if (prevDoc === undefined) {
+      delete (globalThis as unknown as { document?: unknown }).document
+    } else {
+      ;(globalThis as unknown as { document?: unknown }).document = prevDoc
+    }
+    if (prevNavigatorDesc === undefined) {
+      delete (globalThis as unknown as { navigator?: unknown }).navigator
+    } else {
+      Object.defineProperty(globalThis, 'navigator', prevNavigatorDesc)
+    }
+  }
+})
+
+test('preserves startup auto-association on macOS desktop while deferring default Finder hydration', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const prevDoc = (globalThis as unknown as { document?: unknown }).document
+  ;(globalThis as unknown as { document: unknown }).document = {
+    documentElement: { dataset: { platform: 'darwin' } },
+  }
+
+  try {
+    const storage = makeMemoryStorage()
+    const { ctx, effects, slots } = fakeContext('zh')
+    const runtimeStore = plugin.__test.createProjectionRuntimeStore()
+    let subscribeCalls = 0
+    const syncCalls: unknown[] = []
+    const resolveCalls: { query: string; signal?: AbortSignal }[] = []
+
+    const fakeApi = {
+      status: async () => idleDarwinSnapshot(),
+      subscribe: () => { subscribeCalls += 1; return () => {} },
+      requestPermissions: async () => idleDarwinSnapshot(),
+      setOptions: async () => ({ ok: true }),
+      detach: async () => idleDarwinSnapshot(),
+      syncApps: async (input: { apps: readonly { sessionId: string; bundleId: string }[] }) => {
+        syncCalls.push(input)
+        return idleDarwinSnapshot(input.apps.map((app) => app.sessionId))
+      },
+      resolveApp: async (query: string, signal?: AbortSignal) => {
+        resolveCalls.push({ query, signal })
+        return {
+          found: true,
+          query,
+          displayName: '访达',
+          bundleName: 'Finder',
+          bundleId: 'com.apple.finder',
+          appPath: '/System/Library/CoreServices/Finder.app',
+          iconDataUrl: 'data:image/png;base64,QUFB',
+        }
+      },
+    }
+
+    plugin.apply(ctx, { storage, api: fakeApi, runtimeStore })
+    await Promise.resolve()
+
+    // Desktop startup immediately subscribes and syncs configured apps, without running Finder resolveApp yet.
+    assert.equal(subscribeCalls, 1)
+    assert.equal(syncCalls.length, 1)
+    assert.equal(plugin.__test.canReleasePanel(runtimeStore.getSnapshot(), 'external-app:com.apple.finder'), true)
+    assert.equal(resolveCalls.length, 0)
+
+    t.mock.timers.tick(plugin.FINDER_HYDRATION_DELAY_MS - 1)
+    assert.equal(resolveCalls.length, 0)
+
+    t.mock.timers.tick(1)
+    await Promise.resolve()
+    await Promise.resolve()
+    assert.equal(resolveCalls.length, 1)
+    assert.equal(resolveCalls[0]?.query, 'Finder')
+    assert.equal(resolveCalls[0]?.signal?.aborted, false)
+    assert.equal(((slots.get('sidebar.panellist') ?? [])[0]!.options.label as () => string)(), '打开 访达')
+
+    for (const effect of effects) effect.dispose()
+    runtimeStore.dispose()
+
+    // Already-hydrated Finder persisted in storage does not schedule resolveApp again.
+    const nextCtx = fakeContext('zh')
+    const nextRuntime = plugin.__test.createProjectionRuntimeStore()
+    plugin.apply(nextCtx.ctx, { storage, api: fakeApi, runtimeStore: nextRuntime })
+    t.mock.timers.tick(plugin.FINDER_HYDRATION_DELAY_MS + 500)
+    await Promise.resolve()
+    assert.equal(resolveCalls.length, 1)
+
+    for (const effect of nextCtx.effects) effect.dispose()
+    nextRuntime.dispose()
+  } finally {
+    if (prevDoc === undefined) {
+      delete (globalThis as unknown as { document?: unknown }).document
+    } else {
+      ;(globalThis as unknown as { document?: unknown }).document = prevDoc
+    }
+  }
+})
+
+test('cancels deferred Finder hydration cleanly on dispose before timer fires and while in flight', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const prevDoc = (globalThis as unknown as { document?: unknown }).document
+  ;(globalThis as unknown as { document: unknown }).document = {
+    documentElement: { dataset: { platform: 'darwin' } },
+  }
+
+  try {
+    // 1. Dispose before deferred timer fires: resolveApp is never invoked.
+    const earlyStorage = makeMemoryStorage()
+    const earlyCtx = fakeContext('zh')
+    const earlyRuntime = plugin.__test.createProjectionRuntimeStore()
+    let earlyResolves = 0
+    const baseApi = {
+      status: async () => idleDarwinSnapshot(),
+      subscribe: () => () => {},
+      requestPermissions: async () => idleDarwinSnapshot(),
+      setOptions: async () => ({ ok: true }),
+      detach: async () => idleDarwinSnapshot(),
+      syncApps: async () => idleDarwinSnapshot(),
+      resolveApp: async () => { earlyResolves += 1; return { found: false, query: 'Finder' } },
+    }
+
+    plugin.apply(earlyCtx.ctx, { storage: earlyStorage, api: baseApi, runtimeStore: earlyRuntime })
+    for (const effect of earlyCtx.effects) effect.dispose()
+    earlyRuntime.dispose()
+    t.mock.timers.tick(plugin.FINDER_HYDRATION_DELAY_MS + 1000)
+    await Promise.resolve()
+    assert.equal(earlyResolves, 0)
+
+    // 2. Dispose while resolveApp is in flight: aborts signal and ignores late resolution.
+    const inFlightStorage = makeMemoryStorage()
+    const inFlightCtx = fakeContext('zh')
+    const inFlightRuntime = plugin.__test.createProjectionRuntimeStore()
+    let recordedSignal: AbortSignal | undefined
+    let finishResolve: ((value: unknown) => void) | undefined
+    const inFlightApi = {
+      ...baseApi,
+      resolveApp: (_query: string, signal?: AbortSignal) => {
+        recordedSignal = signal
+        return new Promise((resolve) => { finishResolve = resolve })
+      },
+    }
+
+    plugin.apply(inFlightCtx.ctx, { storage: inFlightStorage, api: inFlightApi, runtimeStore: inFlightRuntime })
+    t.mock.timers.tick(plugin.FINDER_HYDRATION_DELAY_MS)
+    assert.ok(recordedSignal !== undefined)
+    assert.equal(recordedSignal.aborted, false)
+
+    for (const effect of inFlightCtx.effects) effect.dispose()
+    inFlightRuntime.dispose()
+    assert.equal(recordedSignal.aborted, true)
+
+    finishResolve!({
+      found: true,
+      query: 'Finder',
+      displayName: '访达',
+      bundleName: 'Finder',
+      bundleId: 'com.apple.finder',
+      appPath: '/System/Library/CoreServices/Finder.app',
+      iconDataUrl: 'data:image/png;base64,QUFB',
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    assert.equal(inFlightStorage.getItem(plugin.__test.APPS_STORAGE_KEY), null)
   } finally {
     if (prevDoc === undefined) {
       delete (globalThis as unknown as { document?: unknown }).document

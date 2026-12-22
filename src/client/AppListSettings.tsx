@@ -27,6 +27,7 @@ import type { PermissionStatus, WindowDragMode } from '../lib/protocol.js'
 import { ProjectionApiError, type WindowProjectionApi } from './api.js'
 import type { AppStore } from './app-store.js'
 import type { ExternalAppLocaleKey } from './locales.js'
+import { isDarwinDesktop } from './platform.js'
 import type { PreferencesStore } from './preferences.js'
 
 const SETTINGS_CSS = `
@@ -264,7 +265,7 @@ export function AppListSettings({
   const [submitting, setSubmitting] = useState(false)
   const [errorText, setErrorText] = useState<string | null>(null)
   const [permissions, setPermissions] = useState<PermissionStatus | null>(null)
-  const [desktopSupported, setDesktopSupported] = useState(true)
+  const [desktopSupported, setDesktopSupported] = useState<boolean>(isDarwinDesktop)
   const [loadingPerms, setLoadingPerms] = useState(false)
   const [requestingKind, setRequestingKind] = useState<'accessibility' | 'screenRecording' | null>(null)
 
@@ -284,7 +285,7 @@ export function AppListSettings({
   }, [api])
 
   useEffect(() => {
-    if (view !== 'page') return
+    if (view !== 'page' || !isDarwinDesktop()) return
     let active = true
     const controller = new AbortController()
     void refreshPermissions(controller.signal)

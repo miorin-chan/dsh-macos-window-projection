@@ -19,6 +19,7 @@ import {
 } from '../lib/protocol.js'
 import { createWindowProjectionApi, ProjectionApiError, type WindowProjectionApi } from './api.js'
 import type { ExternalAppLocaleKey } from './locales.js'
+import { isDarwinDesktop } from './platform.js'
 import type { PreferencesStore } from './preferences.js'
 import type { ProjectionRuntimeStore } from './runtime-store.js'
 
@@ -209,13 +210,6 @@ function readFullscreenAttr(): boolean {
   return document.documentElement.getAttribute('data-fullscreen') === 'true'
 }
 
-function isDarwinPlatformClient(): boolean {
-  if (typeof document === 'undefined') return false
-  const explicit = document.documentElement.dataset.platform
-  if (explicit !== undefined) return explicit === 'darwin'
-  return typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform)
-}
-
 function hasBlockingOverlay(): boolean {
   if (typeof document === 'undefined') return false
   if (document.querySelector('[role="dialog"], [role="menu"], [role="listbox"], [aria-modal="true"]') !== null) {
@@ -265,7 +259,7 @@ export function ExternalAppPage({
   const lastHoverPosRef = useRef<{ readonly x: number; readonly y: number } | null>(null)
 
   const [fullscreen, setFullscreen] = useState<boolean>(readFullscreenAttr)
-  const [desktopAllowedState, setDesktopAllowedState] = useState<boolean>(isDarwinPlatformClient)
+  const [desktopAllowedState, setDesktopAllowedState] = useState<boolean>(isDarwinDesktop)
   const [busy, setBusy] = useState(false)
   const [localError, setLocalError] = useState<string | null>(null)
 
@@ -290,7 +284,7 @@ export function ExternalAppPage({
     const manual = options.manual === true
     if (manual) detachedByUserRef.current = false
     if (connectingRef.current || (!manual && detachedByUserRef.current)) return
-    if (!isDarwinPlatformClient() || readFullscreenAttr()) return
+    if (!isDarwinDesktop() || readFullscreenAttr()) return
     const rect = measureRect(viewportRef.current)
     if (!rect) return
     connectingRef.current = true

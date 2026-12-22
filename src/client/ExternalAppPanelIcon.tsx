@@ -13,6 +13,7 @@ import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { WindowProjectionApi } from './api.js'
 import type { ExternalAppLocaleKey } from './locales.js'
+import { isDarwinDesktop } from './platform.js'
 import {
   canReleasePanel,
   statusToneForPanel,
@@ -34,13 +35,6 @@ export type ExternalAppPanelIconProps =
 interface ReleasePortalTarget {
   readonly container: HTMLElement
   readonly hasUnpin: boolean
-}
-
-function isDarwinClient(): boolean {
-  if (typeof document === 'undefined') return false
-  const explicit = document.documentElement.dataset.platform
-  if (explicit !== undefined) return explicit === 'darwin'
-  return typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform)
 }
 
 interface StatusIndicatorStyle {
@@ -97,7 +91,7 @@ export function ExternalAppPanelIcon({
   const canRelease = canReleasePanel(snapshot, sessionId)
 
   useEffect(() => {
-    if (!isDarwinClient()) return
+    if (!isDarwinDesktop()) return
     runtimeStore.ensureSubscribed(api)
   }, [api, runtimeStore])
 

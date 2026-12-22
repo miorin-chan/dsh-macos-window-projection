@@ -22,6 +22,7 @@ import { APPS_STORAGE_KEY, createAppStore, type AppStore } from './app-store.js'
 import { ExternalAppPage } from './ExternalAppPage.js'
 import { ExternalAppPanelIcon } from './ExternalAppPanelIcon.js'
 import { LABELS, type ExternalAppLocaleKey } from './locales.js'
+import { isDarwinDesktop } from './platform.js'
 import {
   createPreferencesStore,
   PREFERENCES_STORAGE_KEY,
@@ -108,6 +109,8 @@ export const CONFIG_SLOT = 'plugins.bundle.config'
 /** Sits immediately below Plugins (order 0) and above Task manager (order 10). */
 export const BASE_PANEL_ORDER = 1
 export const PANEL_ORDER_STEP = 0.01
+/** Delay before hydrating the seeded default Finder entry off the startup critical path. */
+export const FINDER_HYDRATION_DELAY_MS = 2000
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
@@ -167,13 +170,6 @@ function sameAppEntry(left: ConfiguredApp, right: ConfiguredApp): boolean {
   return left.displayName === right.displayName
     && left.appPath === right.appPath
     && left.iconDataUrl === right.iconDataUrl
-}
-
-function isDarwinDesktop(): boolean {
-  if (typeof document === 'undefined') return false
-  const explicit = document.documentElement.dataset.platform
-  if (explicit !== undefined) return explicit === 'darwin'
-  return typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform)
 }
 
 export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
@@ -349,7 +345,9 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
           }
           existing.dispose()
           mounted.delete(bundleId)
-          void api.detach({ popOut: false, sessionId: existing.panelId }).catch(() => {})
+          if (isDarwinDesktop()) {
+            void api.detach({ popOut: false, sessionId: existing.panelId }).catch(() => {})
+          }
         }
       }
 
@@ -436,22 +434,40 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
       syncSessionFocus()
     })
 
-    // Hydrate the seeded default Finder entry with its localized name & macOS icon once.
-    const defaultFinder = store.getSnapshot().find((item) => item.bundleId === DEFAULT_FINDER_APP.bundleId)
-    if (defaultFinder !== undefined && defaultFinder.iconDataUrl === undefined && isDarwinDesktop()) {
-      void api.resolveApp(defaultFinder.query).then((resolved) => {
-        if (resolved.found) {
-          store.update(defaultFinder.id, {
+    // Defer default Finder icon/name hydration off the startup critical path.
+    let hydrationTimer: ReturnType<typeof setTimeout> | null = null
+    let hydrationController: AbortController | null = null
+    const initialFinder = store.getSnapshot().find((item) => item.bundleId === DEFAULT_FINDER_APP.bundleId)
+    if (initialFinder !== undefined && initialFinder.iconDataUrl === undefined && isDarwinDesktop()) {
+      hydrationTimer = setTimeout(() => {
+        hydrationTimer = null
+        if (disposed || !isDarwinDesktop()) return
+        const currentFinder = store.getSnapshot().find((item) => item.bundleId === DEFAULT_FINDER_APP.bundleId)
+        if (currentFinder === undefined || currentFinder.iconDataUrl !== undefined) return
+        hydrationController = new AbortController()
+        void api.resolveApp(currentFinder.query, hydrationController.signal).then((resolved) => {
+          if (disposed || !resolved.found) return
+          store.update(currentFinder.id, {
             displayName: resolved.displayName,
             appPath: resolved.appPath,
             ...(resolved.iconDataUrl !== undefined ? { iconDataUrl: resolved.iconDataUrl } : {}),
           })
-        }
-      }).catch(() => {})
+        }).catch(() => {}).finally(() => {
+          hydrationController = null
+        })
+      }, FINDER_HYDRATION_DELAY_MS)
     }
 
     return () => {
       disposed = true
+      if (hydrationTimer !== null) {
+        clearTimeout(hydrationTimer)
+        hydrationTimer = null
+      }
+      if (hydrationController !== null) {
+        hydrationController.abort()
+        hydrationController = null
+      }
       unsubscribe()
       unsubscribePanel()
       unsubscribeRuntime()
