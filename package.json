@@ -1,7 +1,6 @@
 {
   "name": "@miorin/dsh-macos-window-projection",
   "version": "0.1.0",
-  "private": true,
   "license": "MIT",
   "description": "Configure macOS apps by Spotlight name in plugin details, then open and operate their windows inside DeepSeek Harness.",
   "icon": "./icon.svg",
@@ -41,7 +40,7 @@
     "README.zh.md"
   ],
   "engines": {
-    "dsh": ">=0.3.0-alpha.1",
+    "dsh": ">=0.3.0-alpha.1 <0.3.1-0",
     "node": ">=24"
   },
   "dsh": {
@@ -86,5 +85,17 @@
     "esbuild": "0.28.2",
     "react": "19.3.1",
     "typescript": "5.7.3"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/miorin-chan/dsh-macos-window-projection.git"
+  },
+  "homepage": "https://github.com/miorin-chan/dsh-macos-window-projection#readme",
+  "bugs": {
+    "url": "https://github.com/miorin-chan/dsh-macos-window-projection/issues"
   }
 }
