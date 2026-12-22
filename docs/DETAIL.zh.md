@@ -1,2 +1,1 @@
-在下方通过聚焦搜索（Spotlight）名称添加 macOS 应用，并授予 **辅助功能** 权限（后台预览需额外授予 **屏幕录制** 权限）。
-左侧栏 **插件** 下方会为每个应用生成快捷入口；悬停入口并点击 **释放**（`↗`）可解除关联而不关闭原应用。
+<!-- Preview image pending. Add the guide link once this repository is public. -->

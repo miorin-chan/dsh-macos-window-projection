@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Externe macOS-App öffnen",
-    "description": "macOS-Apps per Spotlight-Namen in den Plugin-Details konfigurieren und über eigene Seitenleisten-Einträge direkt im Hauptbereich bedienen."
+    "description": "Öffnen und bedienen Sie Fenster anderer macOS-Apps direkt in DSH. Fügen Sie Apps unten nach Namen hinzu. Erfordert die Berechtigung „Bedienungshilfen“."
   }
 }

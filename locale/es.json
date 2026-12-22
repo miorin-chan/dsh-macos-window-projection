@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Abrir apps externas de macOS",
-    "description": "Configura apps de macOS por su nombre de Spotlight en los detalles del plugin y ábrelas desde la barra lateral en el área principal."
+    "description": "Abra otras apps de macOS dentro de DSH y use sus ventanas ahí. Añada apps por nombre más abajo. Requiere el permiso de Accesibilidad."
   }
 }
