@@ -5,7 +5,6 @@ let registration: {
   id: string
   factory: (require: (id: string) => unknown) => {
     inject: string[]
-    FINDER_HYDRATION_DELAY_MS: number
     apply: (ctx: unknown, options?: unknown) => void
     __test: {
       APPS_STORAGE_KEY: string
@@ -203,6 +202,14 @@ function fakeContext(
   }
 }
 
+const FINDER_APP = {
+  id: 'com.apple.finder',
+  query: 'Finder',
+  displayName: 'Finder',
+  bundleId: 'com.apple.finder',
+  appPath: '/System/Library/CoreServices/Finder.app',
+}
+
 test('declares the services it injects', () => {
   assert.ok(Array.isArray(plugin.inject), 'inject must be an array')
   assert.deepEqual([...plugin.inject].sort(), ['layout', 'locale', 'slots'])
@@ -210,7 +217,7 @@ test('declares the services it injects', () => {
 
 test('registers detail settings, dynamic per-app sidebar launchers, handles removal & teardown', () => {
   const storage = makeMemoryStorage()
-  const { ctx, effects, locales, slots, selectedPanels, setActivePanel } = fakeContext('zh')
+  const { ctx, effects, locales, slots } = fakeContext('zh')
   const detachedCalls: unknown[] = []
   const fakeApi = {
     status: async () => ({
@@ -269,18 +276,18 @@ test('registers detail settings, dynamic per-app sidebar launchers, handles remo
   assert.equal(actionEntries.length, 1)
   assert.equal(actionEntries[0]!.options.id, 'dsh-macos-window-projection:actions')
 
-  // Initial Finder entry registered directly below Plugins (order 1)
-  const initialPanels = slots.get('sidebar.panellist') ?? []
-  assert.equal(initialPanels.length, 1)
-  assert.equal(initialPanels[0]!.options.id, 'external-app:com.apple.finder')
-  assert.equal(initialPanels[0]!.options.order, 1)
-  assert.equal((initialPanels[0]!.options.label as () => string)(), '打开 Finder')
-
-  // Adding a second app via storage + sync adds a second sidebar launcher & main panel dynamically
-  const seeded = JSON.parse(storage.getItem(plugin.__test.APPS_STORAGE_KEY) ?? '[]') as unknown[]
-  assert.equal(seeded.length, 0) // default is only persisted once mutated
+  // A fresh install, unreadable data, and blocked storage all start without any app
+  assert.equal((slots.get('sidebar.panellist') ?? []).length, 0)
+  assert.equal((slots.get('main') ?? []).length, 0)
+  assert.equal(storage.getItem(plugin.__test.APPS_STORAGE_KEY), null)
+  const corrupt = makeMemoryStorage()
+  corrupt.setItem(plugin.__test.APPS_STORAGE_KEY, '{')
+  for (const unreadable of [corrupt, undefined]) {
+    assert.deepEqual(plugin.__test.createAppStore(unreadable).getSnapshot(), [])
+  }
 
   const secondStore = plugin.__test.createAppStore(storage)
+  assert.equal(secondStore.add(FINDER_APP).added, true)
   const addResult = secondStore.add({
     id: 'com.apple.calculator',
     query: '计算器',
@@ -300,28 +307,31 @@ test('registers detail settings, dynamic per-app sidebar launchers, handles remo
   assert.equal(dupResult.added, false)
   assert.equal(dupResult.reason, 'duplicate')
 
-  // Re-test live dynamic reconciliation through storage sync event / same store instance
+  // Saved apps, including a Finder entry kept from earlier versions, register below Plugins in order
   const storeCtx = fakeContext('zh')
   plugin.apply(storeCtx.ctx, { storage, api: fakeApi })
   const twoPanels = storeCtx.slots.get('sidebar.panellist') ?? []
   assert.equal(twoPanels.length, 2)
   assert.equal(twoPanels[0]!.options.id, 'external-app:com.apple.finder')
   assert.equal(twoPanels[0]!.options.order, 1)
+  assert.equal((twoPanels[0]!.options.label as () => string)(), '打开 Finder')
   assert.equal(twoPanels[1]!.options.id, 'external-app:com.apple.calculator')
   assert.equal(twoPanels[1]!.options.order, 1.01)
   assert.equal((twoPanels[1]!.options.label as () => string)(), '打开 计算器')
 
   // Removing an active app navigates back to conversation and cleans up slots
-  setActivePanel('external-app:com.apple.finder')
+  storeCtx.setActivePanel('external-app:com.apple.finder')
+  for (const effect of storeCtx.effects) effect.dispose()
+  assert.deepEqual(storeCtx.selectedPanels, [null])
+  assert.equal((storeCtx.slots.get('sidebar.panellist') ?? []).length, 0)
+  assert.equal((storeCtx.slots.get('main') ?? []).length, 0)
   for (const effect of effects) effect.dispose()
-  assert.deepEqual(selectedPanels, [null])
   assert.equal(locales.has('dsh-macos-window-projection'), false)
   assert.equal((slots.get('plugins.bundle.config') ?? []).length, 0)
   assert.equal((slots.get('sidebar.panellist.actions') ?? []).length, 0)
   assert.equal((slots.get('sidebar.panellist') ?? []).length, 0)
   assert.equal((slots.get('main') ?? []).length, 0)
 
-  for (const effect of storeCtx.effects) effect.dispose()
   assert.equal(detachedCalls.length, 0)
 })
 
@@ -593,6 +603,7 @@ test('runtime store manages active actions safely and maps sidebar status tones'
 
 test('auto-selects panel when activationRequest arrives and deduplicates seq', () => {
   const storage = makeMemoryStorage()
+  plugin.__test.createAppStore(storage).add(FINDER_APP)
   const { ctx, effects, selectedPanels } = fakeContext('zh')
   const runtimeStore = plugin.__test.createProjectionRuntimeStore()
   const fakeApi = {
@@ -665,6 +676,7 @@ test('auto-selects panel when activationRequest arrives and deduplicates seq', (
 
 test('returns to previous non-external DSH panel on hostFocusRequest when toggle enabled', () => {
   const storage = makeMemoryStorage()
+  plugin.__test.createAppStore(storage).add(FINDER_APP)
   storage.setItem(
     plugin.__test.PREFERENCES_STORAGE_KEY,
     JSON.stringify({ returnToPreviousPanel: false }),
@@ -1086,6 +1098,7 @@ test('sessionFocusBridge suspends mainView while keeping session retained and ha
 
 test('suspends DSH session focus on liveAttached external app and restores on return to conversation or unload', () => {
   const storage = makeMemoryStorage()
+  plugin.__test.createAppStore(storage).add(FINDER_APP)
   const appStore = plugin.__test.createAppStore(storage)
   appStore.add({
     id: 'com.apple.calculator',
@@ -1311,13 +1324,22 @@ test('pushes configured apps on macOS startup and re-syncs roster changes into r
     plugin.apply(ctx, { storage, api: fakeApi, runtimeStore })
     await Promise.resolve()
 
-    // Startup syncs the default Finder entry and makes pre-existing open windows releasable right away.
+    // An empty roster leaves the native helper unstarted.
+    assert.equal(syncCalls.length, 0)
+    const externalStore = plugin.__test.createAppStore(storage)
+    const notifyStorage = async () => {
+      for (const listener of storageListeners) listener({ key: plugin.__test.APPS_STORAGE_KEY })
+      await Promise.resolve()
+    }
+
+    // The first app syncs at once and makes its pre-existing open window releasable.
+    externalStore.add(FINDER_APP)
+    await notifyStorage()
     assert.equal(syncCalls.length, 1)
     assert.deepEqual(syncCalls[0]?.apps.map((a) => a.bundleId), ['com.apple.finder'])
     assert.equal(plugin.__test.canReleasePanel(runtimeStore.getSnapshot(), 'external-app:com.apple.finder'), true)
 
     // Adding an app via storage sync pushes the updated roster automatically.
-    const externalStore = plugin.__test.createAppStore(storage)
     externalStore.add({
       id: 'com.apple.calculator',
       query: 'Calculator',
@@ -1325,17 +1347,31 @@ test('pushes configured apps on macOS startup and re-syncs roster changes into r
       bundleId: 'com.apple.calculator',
       appPath: '/System/Applications/Calculator.app',
     })
-    for (const listener of storageListeners) {
-      listener({ key: plugin.__test.APPS_STORAGE_KEY })
-    }
-    await Promise.resolve()
+    await notifyStorage()
 
     assert.equal(syncCalls.length, 2)
     assert.deepEqual(syncCalls[1]?.apps.map((a) => a.bundleId), ['com.apple.finder', 'com.apple.calculator'])
     assert.equal(plugin.__test.canReleasePanel(runtimeStore.getSnapshot(), 'external-app:com.apple.calculator'), true)
 
+    // Clearing the list still reaches the host, so it can drop the removed apps.
+    externalStore.remove('com.apple.finder')
+    externalStore.remove('com.apple.calculator')
+    await notifyStorage()
+    assert.deepEqual(syncCalls.at(-1)?.apps, [])
+
     for (const effect of effects) effect.dispose()
     runtimeStore.dispose()
+
+    // A saved roster syncs on startup.
+    externalStore.add(FINDER_APP)
+    const nextCtx = fakeContext('zh')
+    const nextRuntime = plugin.__test.createProjectionRuntimeStore()
+    syncCalls.length = 0
+    plugin.apply(nextCtx.ctx, { storage, api: fakeApi, runtimeStore: nextRuntime })
+    await Promise.resolve()
+    assert.deepEqual(syncCalls.map((call) => call.apps.map((a) => a.bundleId)), [['com.apple.finder']])
+    for (const effect of nextCtx.effects) effect.dispose()
+    nextRuntime.dispose()
   } finally {
     delete prevWindow.addEventListener
     delete prevWindow.removeEventListener
@@ -1445,8 +1481,7 @@ function loadPluginWithRenderProbe() {
   return { renderedPlugin, collectText, flushEffects }
 }
 
-test('skips startup projection requests in macOS web browsers and non-darwin desktops while preserving sidebar entries and guidance', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
+test('skips projection requests and unusable settings in macOS web browsers and non-darwin desktops while keeping saved apps removable', async () => {
   const prevWindow = (globalThis as unknown as { window: Record<string, unknown> }).window
   const prevDoc = (globalThis as unknown as { document?: unknown }).document
   const prevNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
@@ -1472,6 +1507,7 @@ test('skips startup projection requests in macOS web browsers and non-darwin des
       }
       const { renderedPlugin, collectText, flushEffects } = loadPluginWithRenderProbe()
       const storage = makeMemoryStorage()
+      renderedPlugin.__test.createAppStore(storage).add(FINDER_APP)
       const { ctx, effects, slots } = fakeContext('zh')
       const runtimeStore = renderedPlugin.__test.createProjectionRuntimeStore()
       const calls: string[] = []
@@ -1487,7 +1523,6 @@ test('skips startup projection requests in macOS web browsers and non-darwin des
       }
 
       renderedPlugin.apply(ctx, { storage, api: fakeApi, runtimeStore })
-      t.mock.timers.tick(renderedPlugin.FINDER_HYDRATION_DELAY_MS + 500)
       await Promise.resolve()
 
       const sidebarEntries = slots.get('sidebar.panellist') ?? []
@@ -1514,9 +1549,19 @@ test('skips startup projection requests in macOS web browsers and non-darwin des
       assert.deepEqual(calls, [], `${env.label}: main panel must skip host requests`)
 
       // Plugin details shows desktop-only permission guidance without calling status/SSE.
-      const settingsText = collectText((configEntries[0]!.component as (p: Record<string, unknown>) => unknown)({ view: 'page', t: translate }))
-      flushEffects()()
-      assert.ok(settingsText.includes(translate('settingPermDesktopOnly')), `${env.label}: missing permission guidance`)
+      const renderSettings = () => {
+        const text = collectText((configEntries[0]!.component as (p: Record<string, unknown>) => unknown)({ view: 'page', t: translate }))
+        flushEffects()()
+        return text
+      }
+      const settingsText = renderSettings()
+      assert.ok(settingsText.includes(translate('hintDesktopOnlyTitle')), `${env.label}: missing desktop-only title in settings`)
+      assert.ok(settingsText.includes(translate('hintDesktopOnlyDesc')), `${env.label}: missing desktop-only desc in settings`)
+      // A saved app stays listed so it can be removed; controls that cannot take effect are absent.
+      assert.ok(settingsText.includes('Finder'), `${env.label}: saved app must stay removable`)
+      for (const key of ['settingFocusTitle', 'settingAutoFocusLabel', 'settingDragModeLabel', 'settingInputDesc', 'settingAdd']) {
+        assert.ok(!settingsText.includes(translate(key)), `${env.label}: ${key} cannot take effect here`)
+      }
       assert.deepEqual(calls, [], `${env.label}: settings page must skip status/SSE`)
 
       for (const effect of effects) effect.dispose()
@@ -1534,161 +1579,6 @@ test('skips startup projection requests in macOS web browsers and non-darwin des
       delete (globalThis as unknown as { navigator?: unknown }).navigator
     } else {
       Object.defineProperty(globalThis, 'navigator', prevNavigatorDesc)
-    }
-  }
-})
-
-test('preserves startup auto-association on macOS desktop while deferring default Finder hydration', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
-  const prevDoc = (globalThis as unknown as { document?: unknown }).document
-  ;(globalThis as unknown as { document: unknown }).document = {
-    documentElement: { dataset: { platform: 'darwin' } },
-  }
-
-  try {
-    const storage = makeMemoryStorage()
-    const { ctx, effects, slots } = fakeContext('zh')
-    const runtimeStore = plugin.__test.createProjectionRuntimeStore()
-    let subscribeCalls = 0
-    const syncCalls: unknown[] = []
-    const resolveCalls: { query: string; signal?: AbortSignal }[] = []
-
-    const fakeApi = {
-      status: async () => idleDarwinSnapshot(),
-      subscribe: () => { subscribeCalls += 1; return () => {} },
-      requestPermissions: async () => idleDarwinSnapshot(),
-      setOptions: async () => ({ ok: true }),
-      detach: async () => idleDarwinSnapshot(),
-      syncApps: async (input: { apps: readonly { sessionId: string; bundleId: string }[] }) => {
-        syncCalls.push(input)
-        return idleDarwinSnapshot(input.apps.map((app) => app.sessionId))
-      },
-      resolveApp: async (query: string, signal?: AbortSignal) => {
-        resolveCalls.push({ query, signal })
-        return {
-          found: true,
-          query,
-          displayName: '访达',
-          bundleName: 'Finder',
-          bundleId: 'com.apple.finder',
-          appPath: '/System/Library/CoreServices/Finder.app',
-          iconDataUrl: 'data:image/png;base64,QUFB',
-        }
-      },
-    }
-
-    plugin.apply(ctx, { storage, api: fakeApi, runtimeStore })
-    await Promise.resolve()
-
-    // Desktop startup immediately subscribes and syncs configured apps, without running Finder resolveApp yet.
-    assert.equal(subscribeCalls, 1)
-    assert.equal(syncCalls.length, 1)
-    assert.equal(plugin.__test.canReleasePanel(runtimeStore.getSnapshot(), 'external-app:com.apple.finder'), true)
-    assert.equal(resolveCalls.length, 0)
-
-    t.mock.timers.tick(plugin.FINDER_HYDRATION_DELAY_MS - 1)
-    assert.equal(resolveCalls.length, 0)
-
-    t.mock.timers.tick(1)
-    await Promise.resolve()
-    await Promise.resolve()
-    assert.equal(resolveCalls.length, 1)
-    assert.equal(resolveCalls[0]?.query, 'Finder')
-    assert.equal(resolveCalls[0]?.signal?.aborted, false)
-    assert.equal(((slots.get('sidebar.panellist') ?? [])[0]!.options.label as () => string)(), '打开 访达')
-
-    for (const effect of effects) effect.dispose()
-    runtimeStore.dispose()
-
-    // Already-hydrated Finder persisted in storage does not schedule resolveApp again.
-    const nextCtx = fakeContext('zh')
-    const nextRuntime = plugin.__test.createProjectionRuntimeStore()
-    plugin.apply(nextCtx.ctx, { storage, api: fakeApi, runtimeStore: nextRuntime })
-    t.mock.timers.tick(plugin.FINDER_HYDRATION_DELAY_MS + 500)
-    await Promise.resolve()
-    assert.equal(resolveCalls.length, 1)
-
-    for (const effect of nextCtx.effects) effect.dispose()
-    nextRuntime.dispose()
-  } finally {
-    if (prevDoc === undefined) {
-      delete (globalThis as unknown as { document?: unknown }).document
-    } else {
-      ;(globalThis as unknown as { document?: unknown }).document = prevDoc
-    }
-  }
-})
-
-test('cancels deferred Finder hydration cleanly on dispose before timer fires and while in flight', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
-  const prevDoc = (globalThis as unknown as { document?: unknown }).document
-  ;(globalThis as unknown as { document: unknown }).document = {
-    documentElement: { dataset: { platform: 'darwin' } },
-  }
-
-  try {
-    // 1. Dispose before deferred timer fires: resolveApp is never invoked.
-    const earlyStorage = makeMemoryStorage()
-    const earlyCtx = fakeContext('zh')
-    const earlyRuntime = plugin.__test.createProjectionRuntimeStore()
-    let earlyResolves = 0
-    const baseApi = {
-      status: async () => idleDarwinSnapshot(),
-      subscribe: () => () => {},
-      requestPermissions: async () => idleDarwinSnapshot(),
-      setOptions: async () => ({ ok: true }),
-      detach: async () => idleDarwinSnapshot(),
-      syncApps: async () => idleDarwinSnapshot(),
-      resolveApp: async () => { earlyResolves += 1; return { found: false, query: 'Finder' } },
-    }
-
-    plugin.apply(earlyCtx.ctx, { storage: earlyStorage, api: baseApi, runtimeStore: earlyRuntime })
-    for (const effect of earlyCtx.effects) effect.dispose()
-    earlyRuntime.dispose()
-    t.mock.timers.tick(plugin.FINDER_HYDRATION_DELAY_MS + 1000)
-    await Promise.resolve()
-    assert.equal(earlyResolves, 0)
-
-    // 2. Dispose while resolveApp is in flight: aborts signal and ignores late resolution.
-    const inFlightStorage = makeMemoryStorage()
-    const inFlightCtx = fakeContext('zh')
-    const inFlightRuntime = plugin.__test.createProjectionRuntimeStore()
-    let recordedSignal: AbortSignal | undefined
-    let finishResolve: ((value: unknown) => void) | undefined
-    const inFlightApi = {
-      ...baseApi,
-      resolveApp: (_query: string, signal?: AbortSignal) => {
-        recordedSignal = signal
-        return new Promise((resolve) => { finishResolve = resolve })
-      },
-    }
-
-    plugin.apply(inFlightCtx.ctx, { storage: inFlightStorage, api: inFlightApi, runtimeStore: inFlightRuntime })
-    t.mock.timers.tick(plugin.FINDER_HYDRATION_DELAY_MS)
-    assert.ok(recordedSignal !== undefined)
-    assert.equal(recordedSignal.aborted, false)
-
-    for (const effect of inFlightCtx.effects) effect.dispose()
-    inFlightRuntime.dispose()
-    assert.equal(recordedSignal.aborted, true)
-
-    finishResolve!({
-      found: true,
-      query: 'Finder',
-      displayName: '访达',
-      bundleName: 'Finder',
-      bundleId: 'com.apple.finder',
-      appPath: '/System/Library/CoreServices/Finder.app',
-      iconDataUrl: 'data:image/png;base64,QUFB',
-    })
-    await Promise.resolve()
-    await Promise.resolve()
-    assert.equal(inFlightStorage.getItem(plugin.__test.APPS_STORAGE_KEY), null)
-  } finally {
-    if (prevDoc === undefined) {
-      delete (globalThis as unknown as { document?: unknown }).document
-    } else {
-      ;(globalThis as unknown as { document?: unknown }).document = prevDoc
     }
   }
 })

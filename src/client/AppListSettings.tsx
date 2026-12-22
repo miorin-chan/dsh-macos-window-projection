@@ -375,7 +375,7 @@ export function AppListSettings({
 
       <KnobsPanel
         scope="@miorin/dsh-macos-window-projection"
-        heading={t('settingPermissionsTitle')}
+        heading={t(desktopSupported ? 'settingPermissionsTitle' : 'hintDesktopOnlyTitle')}
         headingAction={desktopSupported ? (
           <Button
             variant="outline"
@@ -392,7 +392,7 @@ export function AppListSettings({
       >
         {!desktopSupported ? (
           <KnobItem>
-            <p className="knobs-desc">{t('settingPermDesktopOnly')}</p>
+            <p className="knobs-desc">{t('hintDesktopOnlyDesc')}</p>
           </KnobItem>
         ) : (
           <>
@@ -449,174 +449,181 @@ export function AppListSettings({
         )}
       </KnobsPanel>
 
-      <KnobsPanel
-        scope="@miorin/dsh-macos-window-projection"
-        heading={t('settingFocusTitle')}
-        keepHeadingInAggregate
-        data-dsh-wp-focus-settings=""
-      >
-        <KnobRow
-          wrap="wide"
-          data-dsh-wp-auto-focus=""
-          title={t('settingAutoFocusLabel')}
-          onTitleClick={() => {
-            const next = !prefs.autoFocusOnHover
-            preferences.setAutoFocusOnHover(next)
-            void api.setOptions({ autoFocusOnHover: next }).catch(() => {})
-          }}
-          description={t('settingAutoFocusDesc')}
-          control={(
-            <Switch
-              checked={prefs.autoFocusOnHover}
-              label={t('settingAutoFocusLabel')}
-              onChange={(next) => {
-                preferences.setAutoFocusOnHover(next)
-                void api.setOptions({ autoFocusOnHover: next }).catch(() => {})
-              }}
-            />
-          )}
-        />
-        <KnobRow
-          wrap="wide"
-          data-dsh-wp-return-previous=""
-          title={t('settingReturnPreviousLabel')}
-          onTitleClick={() => {
-            const next = !prefs.returnToPreviousPanel
-            preferences.setReturnToPreviousPanel(next)
-            void api.setOptions({ returnToPreviousPanel: next }).catch(() => {})
-          }}
-          description={t('settingReturnPreviousDesc')}
-          control={(
-            <Switch
-              checked={prefs.returnToPreviousPanel}
-              label={t('settingReturnPreviousLabel')}
-              onChange={(next) => {
-                preferences.setReturnToPreviousPanel(next)
-                void api.setOptions({ returnToPreviousPanel: next }).catch(() => {})
-              }}
-            />
-          )}
-        />
-        <KnobRow
-          wrap="wide"
-          data-dsh-wp-preview-toggle=""
-          title={t('settingPreviewLabel')}
-          onTitleClick={() => {
-            const next = !prefs.previewEnabled
-            preferences.setPreviewEnabled(next)
-            void api.setOptions({ previewEnabled: next }).catch(() => {})
-          }}
-          description={t('settingPreviewDesc')}
-          control={(
-            <Switch
-              checked={prefs.previewEnabled}
-              label={t('settingPreviewLabel')}
-              onChange={(next) => {
-                preferences.setPreviewEnabled(next)
-                void api.setOptions({ previewEnabled: next }).catch(() => {})
-              }}
-            />
-          )}
-        />
-        <KnobRow
-          wrap="wide"
-          data-dsh-wp-drag-mode=""
-          title={t('settingDragModeLabel')}
-          description={t('settingDragModeDesc')}
-          control={(
-            <SegmentedControl<WindowDragMode>
-              id="dsh-wp-drag-mode"
-              value={prefs.windowDragMode}
-              label={t('settingDragModeLabel')}
-              options={[
-                { value: 'lock', label: t('settingDragModeLock') },
-                { value: 'free', label: t('settingDragModeFree') },
-                { value: 'moveHost', label: t('settingDragModeMoveHost') },
-              ]}
-              onChange={(next) => {
-                preferences.setWindowDragMode(next)
-                void api.setOptions({ windowDragMode: next }).catch(() => {})
-              }}
-            />
-          )}
-        />
-      </KnobsPanel>
-
-      <section className="dsh-wp-cfg-section" data-dsh-wp-apps="">
-        <div className="dsh-wp-cfg-apps-head">
-          <h4 className="dsh-wp-cfg-heading">{t('settingTitle')}</h4>
-          <p className="dsh-wp-cfg-desc">{t('settingInputDesc')}</p>
-        </div>
-
-        <form className="dsh-wp-cfg-form" onSubmit={(e) => { void handleAdd(e) }}>
-          <Input
-            className="dsh-wp-cfg-search-input"
-            icon={<IconSearchOutlineRegular size={14} />}
-            value={query}
-            disabled={submitting}
-            aria-label={t('settingInputLabel')}
-            aria-invalid={errorText !== null ? 'true' : undefined}
-            placeholder={t('settingPlaceholder')}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape' && (query !== '' || errorText !== null)) {
-                e.preventDefault()
-                setQuery('')
-                setErrorText(null)
-              }
+      {desktopSupported && (
+        <KnobsPanel
+          scope="@miorin/dsh-macos-window-projection"
+          heading={t('settingFocusTitle')}
+          keepHeadingInAggregate
+          data-dsh-wp-focus-settings=""
+        >
+          <KnobRow
+            wrap="wide"
+            data-dsh-wp-auto-focus=""
+            title={t('settingAutoFocusLabel')}
+            onTitleClick={() => {
+              const next = !prefs.autoFocusOnHover
+              preferences.setAutoFocusOnHover(next)
+              void api.setOptions({ autoFocusOnHover: next }).catch(() => {})
             }}
-            onChange={(e) => {
-              setQuery(e.target.value)
-              if (errorText !== null) setErrorText(null)
-            }}
+            description={t('settingAutoFocusDesc')}
+            control={(
+              <Switch
+                checked={prefs.autoFocusOnHover}
+                label={t('settingAutoFocusLabel')}
+                onChange={(next) => {
+                  preferences.setAutoFocusOnHover(next)
+                  void api.setOptions({ autoFocusOnHover: next }).catch(() => {})
+                }}
+              />
+            )}
           />
-          <Button
-            type="submit"
-            variant="primary"
-            size="md"
-            className="dsh-wp-cfg-add-btn"
-            icon={<IconPlusOutlineRegular size={14} />}
-            disabled={submitting || query.trim() === ''}
-          >
-            {submitting ? t('settingAdding') : t('settingAdd')}
-          </Button>
-        </form>
-        {errorText !== null && <p className="dsh-wp-cfg-error">{errorText}</p>}
+          <KnobRow
+            wrap="wide"
+            data-dsh-wp-return-previous=""
+            title={t('settingReturnPreviousLabel')}
+            onTitleClick={() => {
+              const next = !prefs.returnToPreviousPanel
+              preferences.setReturnToPreviousPanel(next)
+              void api.setOptions({ returnToPreviousPanel: next }).catch(() => {})
+            }}
+            description={t('settingReturnPreviousDesc')}
+            control={(
+              <Switch
+                checked={prefs.returnToPreviousPanel}
+                label={t('settingReturnPreviousLabel')}
+                onChange={(next) => {
+                  preferences.setReturnToPreviousPanel(next)
+                  void api.setOptions({ returnToPreviousPanel: next }).catch(() => {})
+                }}
+              />
+            )}
+          />
+          <KnobRow
+            wrap="wide"
+            data-dsh-wp-preview-toggle=""
+            title={t('settingPreviewLabel')}
+            onTitleClick={() => {
+              const next = !prefs.previewEnabled
+              preferences.setPreviewEnabled(next)
+              void api.setOptions({ previewEnabled: next }).catch(() => {})
+            }}
+            description={t('settingPreviewDesc')}
+            control={(
+              <Switch
+                checked={prefs.previewEnabled}
+                label={t('settingPreviewLabel')}
+                onChange={(next) => {
+                  preferences.setPreviewEnabled(next)
+                  void api.setOptions({ previewEnabled: next }).catch(() => {})
+                }}
+              />
+            )}
+          />
+          <KnobRow
+            wrap="wide"
+            data-dsh-wp-drag-mode=""
+            title={t('settingDragModeLabel')}
+            description={t('settingDragModeDesc')}
+            control={(
+              <SegmentedControl<WindowDragMode>
+                id="dsh-wp-drag-mode"
+                value={prefs.windowDragMode}
+                label={t('settingDragModeLabel')}
+                options={[
+                  { value: 'lock', label: t('settingDragModeLock') },
+                  { value: 'free', label: t('settingDragModeFree') },
+                  { value: 'moveHost', label: t('settingDragModeMoveHost') },
+                ]}
+                onChange={(next) => {
+                  preferences.setWindowDragMode(next)
+                  void api.setOptions({ windowDragMode: next }).catch(() => {})
+                }}
+              />
+            )}
+          />
+        </KnobsPanel>
+      )}
 
-        {apps.length === 0 ? (
-          <div className="dsh-wp-cfg-empty-box">
-            <p className="dsh-wp-cfg-desc">{t('settingEmpty')}</p>
+      {/* Elsewhere, keep the list only so apps saved in this browser can still be removed. */}
+      {(desktopSupported || apps.length > 0) && (
+        <section className="dsh-wp-cfg-section" data-dsh-wp-apps="">
+          <div className="dsh-wp-cfg-apps-head">
+            <h4 className="dsh-wp-cfg-heading">{t('settingTitle')}</h4>
+            {desktopSupported && <p className="dsh-wp-cfg-desc">{t('settingInputDesc')}</p>}
           </div>
-        ) : (
-          <div className="dsh-wp-cfg-app-card">
-            {apps.map((app) => (
-              <div key={app.id} className="dsh-wp-cfg-app-row" data-dsh-wp-app={app.bundleId}>
-                {app.iconDataUrl !== undefined ? (
-                  <img className="dsh-wp-cfg-app-icon" src={app.iconDataUrl} alt="" draggable={false} />
-                ) : (
-                  <DefaultAppGlyph />
-                )}
-                <div className="dsh-wp-cfg-app-meta">
-                  <span className="dsh-wp-cfg-app-name">{app.displayName}</span>
-                  <span className="dsh-wp-cfg-app-path" title={app.bundleId}>{app.appPath}</span>
+
+          {desktopSupported && (
+            <form className="dsh-wp-cfg-form" onSubmit={(e) => { void handleAdd(e) }}>
+              <Input
+                className="dsh-wp-cfg-search-input"
+                icon={<IconSearchOutlineRegular size={14} />}
+                value={query}
+                disabled={submitting}
+                aria-label={t('settingInputLabel')}
+                aria-invalid={errorText !== null ? 'true' : undefined}
+                placeholder={t('settingPlaceholder')}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && (query !== '' || errorText !== null)) {
+                    e.preventDefault()
+                    setQuery('')
+                    setErrorText(null)
+                  }
+                }}
+                onChange={(e) => {
+                  setQuery(e.target.value)
+                  if (errorText !== null) setErrorText(null)
+                }}
+              />
+              <Button
+                type="submit"
+                variant="primary"
+                size="md"
+                className="dsh-wp-cfg-add-btn"
+                icon={<IconPlusOutlineRegular size={14} />}
+                disabled={submitting || query.trim() === ''}
+              >
+                {submitting ? t('settingAdding') : t('settingAdd')}
+              </Button>
+            </form>
+          )}
+          {errorText !== null && <p className="dsh-wp-cfg-error">{errorText}</p>}
+
+          {apps.length === 0 ? (
+            <div className="dsh-wp-cfg-empty-box">
+              <p className="dsh-wp-cfg-desc">{t('settingEmpty')}</p>
+            </div>
+          ) : (
+            <div className="dsh-wp-cfg-app-card">
+              {apps.map((app) => (
+                <div key={app.id} className="dsh-wp-cfg-app-row" data-dsh-wp-app={app.bundleId}>
+                  {app.iconDataUrl !== undefined ? (
+                    <img className="dsh-wp-cfg-app-icon" src={app.iconDataUrl} alt="" draggable={false} />
+                  ) : (
+                    <DefaultAppGlyph />
+                  )}
+                  <div className="dsh-wp-cfg-app-meta">
+                    <span className="dsh-wp-cfg-app-name">{app.displayName}</span>
+                    <span className="dsh-wp-cfg-app-path" title={app.bundleId}>{app.appPath}</span>
+                  </div>
+                  <Tooltip label={t('settingRemove')} side="left" delayMs={400} portal>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="dsh-wp-cfg-remove-btn"
+                      aria-label={t('settingRemove')}
+                      icon={<IconTrashOutlineRegular size={14} />}
+                      onClick={() => {
+                        setErrorText(null)
+                        store.remove(app.id)
+                      }}
+                    />
+                  </Tooltip>
                 </div>
-                <Tooltip label={t('settingRemove')} side="left" delayMs={400} portal>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="dsh-wp-cfg-remove-btn"
-                    aria-label={t('settingRemove')}
-                    icon={<IconTrashOutlineRegular size={14} />}
-                    onClick={() => {
-                      setErrorText(null)
-                      store.remove(app.id)
-                    }}
-                  />
-                </Tooltip>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
     </div>
   )
 }

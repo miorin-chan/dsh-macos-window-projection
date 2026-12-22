@@ -1,15 +1,10 @@
 /**
  * LocalStorage-backed store for user-configured macOS external apps.
  *
- * Seeds Finder by default only when storage has never been initialized;
- * removing all items persists an empty list until the user adds an app.
+ * The list starts empty and only holds apps the user adds.
  */
 
-import {
-  DEFAULT_FINDER_APP,
-  normalizeConfiguredApps,
-  type ConfiguredApp,
-} from '../lib/protocol.js'
+import { normalizeConfiguredApps, type ConfiguredApp } from '../lib/protocol.js'
 
 export const APPS_STORAGE_KEY = 'dsh-macos-window-projection:apps:v1'
 
@@ -18,18 +13,16 @@ export interface AppStore {
   subscribe(listener: () => void): () => void
   add(app: ConfiguredApp): { readonly added: boolean; readonly reason?: 'duplicate' }
   remove(id: string): void
-  update(id: string, patch: Partial<ConfiguredApp>): void
   sync(): void
 }
 
 function readFromStorage(storage: Storage | undefined): ConfiguredApp[] {
-  if (!storage) return [DEFAULT_FINDER_APP]
+  if (!storage) return []
   try {
     const raw = storage.getItem(APPS_STORAGE_KEY)
-    if (raw === null) return [DEFAULT_FINDER_APP]
-    return normalizeConfiguredApps(JSON.parse(raw))
+    return raw === null ? [] : normalizeConfiguredApps(JSON.parse(raw))
   } catch {
-    return [DEFAULT_FINDER_APP]
+    return []
   }
 }
 
@@ -93,15 +86,6 @@ export function createAppStore(storage?: Storage): AppStore {
     },
     remove(id) {
       publish(snapshot.filter((item) => item.id !== id && item.bundleId !== id), true)
-    },
-    update(id, patch) {
-      let changed = false
-      const next = snapshot.map((item) => {
-        if (item.id !== id && item.bundleId !== id) return item
-        changed = true
-        return { ...item, ...patch }
-      })
-      if (changed) publish(next, true)
     },
     sync() {
       publish(readFromStorage(storage), false)

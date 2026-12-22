@@ -15,7 +15,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { DEFAULT_FINDER_APP, isExternalAppPanelId, panelIdForBundleId, type ConfiguredApp } from '../lib/protocol.js'
+import { isExternalAppPanelId, panelIdForBundleId, type ConfiguredApp } from '../lib/protocol.js'
 import { createWindowProjectionApi, type WindowProjectionApi } from './api.js'
 import { AppListSettings } from './AppListSettings.js'
 import { APPS_STORAGE_KEY, createAppStore, type AppStore } from './app-store.js'
@@ -109,8 +109,6 @@ export const CONFIG_SLOT = 'plugins.bundle.config'
 /** Sits immediately below Plugins (order 0) and above Task manager (order 10). */
 export const BASE_PANEL_ORDER = 1
 export const PANEL_ORDER_STEP = 0.01
-/** Delay before hydrating the seeded default Finder entry off the startup critical path. */
-export const FINDER_HYDRATION_DELAY_MS = 2000
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
@@ -295,9 +293,12 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
 
     const syncConfiguredAppsToHost = () => {
       if (disposed || !isDarwinDesktop() || typeof api.syncApps !== 'function') return
+      const configured = store.getSnapshot()
+      // An untouched empty list has nothing to associate, so leave the native helper unstarted.
+      if (configured.length === 0 && syncGeneration === 0) return
       const gen = ++syncGeneration
       const prefs = preferences.getSnapshot()
-      const apps = store.getSnapshot().map((app) => ({
+      const apps = configured.map((app) => ({
         sessionId: panelIdForBundleId(app.bundleId),
         bundleId: app.bundleId,
         appPath: app.appPath,
@@ -434,40 +435,8 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
       syncSessionFocus()
     })
 
-    // Defer default Finder icon/name hydration off the startup critical path.
-    let hydrationTimer: ReturnType<typeof setTimeout> | null = null
-    let hydrationController: AbortController | null = null
-    const initialFinder = store.getSnapshot().find((item) => item.bundleId === DEFAULT_FINDER_APP.bundleId)
-    if (initialFinder !== undefined && initialFinder.iconDataUrl === undefined && isDarwinDesktop()) {
-      hydrationTimer = setTimeout(() => {
-        hydrationTimer = null
-        if (disposed || !isDarwinDesktop()) return
-        const currentFinder = store.getSnapshot().find((item) => item.bundleId === DEFAULT_FINDER_APP.bundleId)
-        if (currentFinder === undefined || currentFinder.iconDataUrl !== undefined) return
-        hydrationController = new AbortController()
-        void api.resolveApp(currentFinder.query, hydrationController.signal).then((resolved) => {
-          if (disposed || !resolved.found) return
-          store.update(currentFinder.id, {
-            displayName: resolved.displayName,
-            appPath: resolved.appPath,
-            ...(resolved.iconDataUrl !== undefined ? { iconDataUrl: resolved.iconDataUrl } : {}),
-          })
-        }).catch(() => {}).finally(() => {
-          hydrationController = null
-        })
-      }, FINDER_HYDRATION_DELAY_MS)
-    }
-
     return () => {
       disposed = true
-      if (hydrationTimer !== null) {
-        clearTimeout(hydrationTimer)
-        hydrationTimer = null
-      }
-      if (hydrationController !== null) {
-        hydrationController.abort()
-        hydrationController = null
-      }
       unsubscribe()
       unsubscribePanel()
       unsubscribeRuntime()

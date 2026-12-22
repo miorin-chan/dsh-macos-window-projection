@@ -193,14 +193,6 @@ export interface SyncAppsRequest {
 export const DEFAULT_TARGET_BUNDLE_ID = 'com.apple.finder'
 export const DEFAULT_SESSION_ID = 'external-app:com.apple.finder'
 
-export const DEFAULT_FINDER_APP: ConfiguredApp = {
-  id: DEFAULT_TARGET_BUNDLE_ID,
-  query: 'Finder',
-  displayName: 'Finder',
-  bundleId: DEFAULT_TARGET_BUNDLE_ID,
-  appPath: '/System/Library/CoreServices/Finder.app',
-}
-
 /** Stable sidebar & main-slot key for one configured macOS bundle identifier. */
 export function panelIdForBundleId(bundleId: string): string {
   return `external-app:${bundleId}`

@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   computeTargetFrame,
-  DEFAULT_FINDER_APP,
   DEFAULT_TARGET_BUNDLE_ID,
   isExternalAppPanelId,
   isLocalDesktopRequest,
@@ -95,9 +94,10 @@ test('panelIdForBundleId, isExternalAppPanelId, and normalizeConfiguredApps dedu
   assert.equal(isExternalAppPanelId(null), false)
   assert.equal(isExternalAppPanelId(undefined), false)
 
+  const finder = { bundleId: 'com.apple.finder', displayName: 'Finder', appPath: '/System/Library/CoreServices/Finder.app' }
   const apps = normalizeConfiguredApps([
-    DEFAULT_FINDER_APP,
-    { ...DEFAULT_FINDER_APP, displayName: 'Duplicate Finder' },
+    finder,
+    { ...finder, displayName: 'Duplicate Finder' },
     { bundleId: 'com.apple.calculator', displayName: 'Calculator', appPath: '/System/Applications/Calculator.app', iconDataUrl: 'data:image/png;base64,AAA' },
     { bundleId: '', displayName: 'Missing ID', appPath: '/Applications/Bad.app' },
     { bundleId: 'com.bad.icon', displayName: 'Bad Icon', appPath: '/Applications/Good.app', iconDataUrl: 'http://evil.example/a.png' },
