@@ -212,6 +212,7 @@ export function ExternalAppPanelIcon({
               width: indicatorSize,
               height: indicatorSize,
               borderRadius: '999px',
+              cornerShape: 'round',
               background: isRing ? sidebarBackdrop : indicator.color,
               border: isRing ? `1.25px solid ${indicator.color}` : undefined,
               boxShadow: `0 0 0 1.5px ${sidebarBackdrop}`,

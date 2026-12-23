@@ -119,6 +119,7 @@ const STYLES = `
   right: 12px;
   padding: 4px 10px;
   border-radius: 999px;
+  corner-shape: round;
   border: 0.5px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-base);
   color: var(--dsw-alias-label-secondary);
@@ -133,6 +134,7 @@ const STYLES = `
   right: 12px;
   padding: 4px 10px;
   border-radius: 999px;
+  corner-shape: round;
   border: 0.5px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-base);
   color: var(--dsw-alias-label-tertiary);
