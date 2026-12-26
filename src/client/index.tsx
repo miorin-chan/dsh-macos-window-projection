@@ -92,14 +92,16 @@ const SIDEBAR_RELEASE_STYLES = `
     color: var(--dsw-alias-label-primary);
   }
 
-  div:has(> .dsh-wp-release-btn[data-has-unpin='true']):hover > button:first-child,
-  div:has(> .dsh-wp-release-btn[data-has-unpin='true']):has(:focus-visible) > button:first-child {
+  /* The row's button looks for its siblings itself. With :has() on the row instead,
+     any change under it would restyle every button on the page. */
+  div:hover > button:first-child:has(~ .dsh-wp-release-btn[data-has-unpin='true']),
+  button:first-child:is(:focus-visible, :has(~ :focus-visible)):has(~ .dsh-wp-release-btn[data-has-unpin='true']) {
     padding-right: 62px;
   }
 }
 
 @media (hover: none) {
-  div:has(> .dsh-wp-release-btn[data-has-unpin='true']) > button:first-child {
+  button:first-child:has(~ .dsh-wp-release-btn[data-has-unpin='true']) {
     padding-right: 62px;
   }
 }
