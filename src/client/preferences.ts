@@ -6,6 +6,7 @@
  * across open DSH windows via the browser `storage` event.
  */
 
+import { createJsonPreferencesStore } from '@miorin/dsh-client-preferences/storage'
 import {
   isWindowDragMode,
   type ProjectionOptions,
@@ -31,88 +32,59 @@ export interface PreferencesStore {
   sync(): void
 }
 
-function readPreferences(storage: Storage | undefined): ProjectionOptions {
-  if (!storage) return { ...DEFAULT_PROJECTION_OPTIONS }
-  try {
-    const raw = storage.getItem(PREFERENCES_STORAGE_KEY)
-    if (raw === null) return { ...DEFAULT_PROJECTION_OPTIONS }
-    const parsed: unknown = JSON.parse(raw)
-    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const record = parsed as Record<string, unknown>
-      return {
-        autoFocusOnHover: typeof record.autoFocusOnHover === 'boolean'
-          ? record.autoFocusOnHover
-          : DEFAULT_PROJECTION_OPTIONS.autoFocusOnHover,
-        previewEnabled: typeof record.previewEnabled === 'boolean'
-          ? record.previewEnabled
-          : DEFAULT_PROJECTION_OPTIONS.previewEnabled,
-        windowDragMode: isWindowDragMode(record.windowDragMode)
-          ? record.windowDragMode
-          : DEFAULT_PROJECTION_OPTIONS.windowDragMode,
-        returnToPreviousPanel: typeof record.returnToPreviousPanel === 'boolean'
-          ? record.returnToPreviousPanel
-          : DEFAULT_PROJECTION_OPTIONS.returnToPreviousPanel,
-      }
-    }
+function normalizeProjectionOptions(raw: unknown): ProjectionOptions {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ...DEFAULT_PROJECTION_OPTIONS }
-  } catch {
-    return { ...DEFAULT_PROJECTION_OPTIONS }
+  }
+  const record = raw as Record<string, unknown>
+  return {
+    autoFocusOnHover: typeof record.autoFocusOnHover === 'boolean'
+      ? record.autoFocusOnHover
+      : DEFAULT_PROJECTION_OPTIONS.autoFocusOnHover,
+    previewEnabled: typeof record.previewEnabled === 'boolean'
+      ? record.previewEnabled
+      : DEFAULT_PROJECTION_OPTIONS.previewEnabled,
+    windowDragMode: isWindowDragMode(record.windowDragMode)
+      ? record.windowDragMode
+      : DEFAULT_PROJECTION_OPTIONS.windowDragMode,
+    returnToPreviousPanel: typeof record.returnToPreviousPanel === 'boolean'
+      ? record.returnToPreviousPanel
+      : DEFAULT_PROJECTION_OPTIONS.returnToPreviousPanel,
   }
 }
 
-function writePreferences(storage: Storage | undefined, options: ProjectionOptions): void {
-  if (!storage) return
-  try {
-    storage.setItem(PREFERENCES_STORAGE_KEY, JSON.stringify(options))
-  } catch {
-    // Ignore quota or storage restriction errors in restricted frames.
-  }
+function sameProjectionOptions(left: ProjectionOptions, right: ProjectionOptions): boolean {
+  return left.autoFocusOnHover === right.autoFocusOnHover
+    && left.previewEnabled === right.previewEnabled
+    && left.windowDragMode === right.windowDragMode
+    && left.returnToPreviousPanel === right.returnToPreviousPanel
 }
 
 export function createPreferencesStore(storage?: Storage): PreferencesStore {
-  let snapshot: ProjectionOptions = readPreferences(storage)
-  const listeners = new Set<() => void>()
-
-  const publish = (next: ProjectionOptions, persist: boolean) => {
-    if (
-      snapshot.autoFocusOnHover === next.autoFocusOnHover
-      && snapshot.previewEnabled === next.previewEnabled
-      && snapshot.windowDragMode === next.windowDragMode
-      && snapshot.returnToPreviousPanel === next.returnToPreviousPanel
-    ) {
-      return
-    }
-    snapshot = next
-    if (persist) writePreferences(storage, next)
-    for (const listener of listeners) {
-      listener()
-    }
-  }
+  const store = createJsonPreferencesStore<ProjectionOptions>({
+    key: PREFERENCES_STORAGE_KEY,
+    normalize: normalizeProjectionOptions,
+    equals: sameProjectionOptions,
+    storage: storage ?? null,
+    onWriteFailure: 'temporary',
+    listenStorage: false,
+  })
 
   return {
-    getSnapshot() {
-      return snapshot
-    },
-    subscribe(listener) {
-      listeners.add(listener)
-      return () => {
-        listeners.delete(listener)
-      }
-    },
+    getSnapshot: store.getSnapshot,
+    subscribe: store.subscribe,
     setAutoFocusOnHover(enabled) {
-      publish({ ...snapshot, autoFocusOnHover: enabled }, true)
+      store.update({ autoFocusOnHover: enabled })
     },
     setPreviewEnabled(enabled) {
-      publish({ ...snapshot, previewEnabled: enabled }, true)
+      store.update({ previewEnabled: enabled })
     },
     setWindowDragMode(mode) {
-      publish({ ...snapshot, windowDragMode: mode }, true)
+      store.update({ windowDragMode: mode })
     },
     setReturnToPreviousPanel(enabled) {
-      publish({ ...snapshot, returnToPreviousPanel: enabled }, true)
+      store.update({ returnToPreviousPanel: enabled })
     },
-    sync() {
-      publish(readPreferences(storage), false)
-    },
+    sync: store.sync,
   }
 }

@@ -15,6 +15,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { resolveLocalStorage, watchStorageKeys } from '@miorin/dsh-client-preferences/storage'
 import { isExternalAppPanelId, panelIdForBundleId, type ConfiguredApp } from '../lib/protocol.js'
 import { createWindowProjectionApi, type WindowProjectionApi } from './api.js'
 import { AppListSettings } from './AppListSettings.js'
@@ -156,15 +157,6 @@ function isWindowProjectionApiLike(value: unknown): value is WindowProjectionApi
     && typeof (value as Partial<WindowProjectionApi>).subscribe === 'function'
 }
 
-function readableStorage(explicit?: unknown): Storage | undefined {
-  if (isStorageLike(explicit)) return explicit
-  try {
-    return typeof window !== 'undefined' ? window.localStorage : undefined
-  } catch {
-    return undefined
-  }
-}
-
 function sameAppEntry(left: ConfiguredApp, right: ConfiguredApp): boolean {
   return left.displayName === right.displayName
     && left.appPath === right.appPath
@@ -172,7 +164,7 @@ function sameAppEntry(left: ConfiguredApp, right: ConfiguredApp): boolean {
 }
 
 export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
-  const storage = readableStorage(options?.storage)
+  const storage = resolveLocalStorage(isStorageLike(options?.storage) ? options.storage : undefined) as Storage | undefined
   const store = createAppStore(storage)
   const preferences = createPreferencesStore(storage)
   const runtimeStore = isRuntimeStoreLike(options?.runtimeStore)
@@ -221,25 +213,20 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
     `${NS}: sidebar actions`,
   )
 
-  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    ctx.effect(() => {
-      const onStorage = (event: StorageEvent) => {
-        if (event.key === APPS_STORAGE_KEY || event.key === null) {
-          store.sync()
-        }
-        if (event.key === PREFERENCES_STORAGE_KEY || event.key === null) {
-          preferences.sync()
-          if (isDarwinDesktop()) {
-            void delivery.send()
-          }
+  ctx.effect(() => watchStorageKeys(
+    [APPS_STORAGE_KEY, PREFERENCES_STORAGE_KEY],
+    (key) => {
+      if (key === APPS_STORAGE_KEY || key === null) {
+        store.sync()
+      }
+      if (key === PREFERENCES_STORAGE_KEY || key === null) {
+        preferences.sync()
+        if (isDarwinDesktop()) {
+          void delivery.send()
         }
       }
-      window.addEventListener('storage', onStorage)
-      return () => {
-        window.removeEventListener('storage', onStorage)
-      }
-    }, `${NS}: storage sync`)
-  }
+    },
+  ), `${NS}: storage sync`)
 
   ctx.effect(() => {
     const mounted = new Map<string, MountedAppEntry>()
