@@ -1,116 +1,69 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import {
+  assertEightLocaleParity,
+  createMemoryStorage,
+  createObservableSource,
+  createTestContext,
+  installDomEnvironment,
+  loadClientBundle,
+} from '@miorin/dsh-plugin-test-kit'
 
-let registration: {
-  id: string
-  factory: (require: (id: string) => unknown) => {
-    inject: string[]
-    apply: (ctx: unknown, options?: unknown) => void
-    __test: {
-      APPS_STORAGE_KEY: string
-      PREFERENCES_STORAGE_KEY: string
-      createAppStore: (storage?: Storage) => {
-        getSnapshot(): readonly { id: string; bundleId: string; displayName: string }[]
-        add(app: unknown): { added: boolean; reason?: string }
-        remove(id: string): void
-      }
-      createPreferencesStore: (storage?: Storage) => {
-        getSnapshot(): {
-          autoFocusOnHover: boolean
-          previewEnabled: boolean
-          windowDragMode: string
-          returnToPreviousPanel: boolean
-        }
-        subscribe(listener: () => void): () => void
-        setAutoFocusOnHover(enabled: boolean): void
-        setPreviewEnabled(enabled: boolean): void
-        setWindowDragMode(mode: string): void
-        setReturnToPreviousPanel(enabled: boolean): void
-        sync(): void
-      }
-      createOptionsDelivery: (preferences: unknown, api: { setOptions: (options: unknown) => Promise<unknown> }) => {
-        getSnapshot(): { key: string; retrying: boolean } | null
-        subscribe(listener: () => void): () => void
-        send(changed?: string): Promise<void>
-        delivered(options: unknown): void
-      }
-      createProjectionRuntimeStore: () => {
-        getSnapshot(): unknown
-        getActiveActions(): { sessionId: string; appName: string; realign: () => Promise<void>; popOut: () => Promise<void> } | null
-        subscribe(listener: () => void): () => void
-        publish(next: unknown): void
-        registerActiveActions(actions: { sessionId: string; appName: string; realign: () => Promise<void>; popOut: () => Promise<void> }): () => void
-        dispose(): void
-      }
-      createSessionFocusBridge: (ctx: unknown) => {
-        suspendIfNeeded(): boolean
-        restoreIfNeeded(options?: { readonly revealConversation?: boolean }): boolean
-        getSuspendedSessionId(): string | null
-        dispose(): void
-      }
-      KEEP_ALIVE_SOURCE: string
-      canReleasePanel: (snapshot: unknown, sessionId: string) => boolean
-      statusToneForPanel: (snapshot: unknown, sessionId: string, active: boolean) => string | null
+interface ClientPluginExport {
+  inject: string[]
+  apply: (ctx: unknown, options?: unknown) => void
+  __test: {
+    APPS_STORAGE_KEY: string
+    PREFERENCES_STORAGE_KEY: string
+    createAppStore: (storage?: Storage) => {
+      getSnapshot(): readonly { id: string; bundleId: string; displayName: string }[]
+      add(app: unknown): { added: boolean; reason?: string }
+      remove(id: string): void
     }
+    createPreferencesStore: (storage?: Storage) => {
+      getSnapshot(): {
+        autoFocusOnHover: boolean
+        previewEnabled: boolean
+        windowDragMode: string
+        returnToPreviousPanel: boolean
+      }
+      subscribe(listener: () => void): () => void
+      setAutoFocusOnHover(enabled: boolean): void
+      setPreviewEnabled(enabled: boolean): void
+      setWindowDragMode(mode: string): void
+      setReturnToPreviousPanel(enabled: boolean): void
+      sync(): void
+    }
+    createOptionsDelivery: (preferences: unknown, api: { setOptions: (options: unknown) => Promise<unknown> }) => {
+      getSnapshot(): { key: string; retrying: boolean } | null
+      subscribe(listener: () => void): () => void
+      send(changed?: string): Promise<void>
+      delivered(options: unknown): void
+    }
+    createProjectionRuntimeStore: () => {
+      getSnapshot(): unknown
+      getActiveActions(): { sessionId: string; appName: string; realign: () => Promise<void>; popOut: () => Promise<void> } | null
+      subscribe(listener: () => void): () => void
+      publish(next: unknown): void
+      registerActiveActions(actions: { sessionId: string; appName: string; realign: () => Promise<void>; popOut: () => Promise<void> }): () => void
+      dispose(): void
+    }
+    createSessionFocusBridge: (ctx: unknown) => {
+      suspendIfNeeded(): boolean
+      restoreIfNeeded(options?: { readonly revealConversation?: boolean }): boolean
+      getSuspendedSessionId(): string | null
+      dispose(): void
+    }
+    KEEP_ALIVE_SOURCE: string
+    canReleasePanel: (snapshot: unknown, sessionId: string) => boolean
+    statusToneForPanel: (snapshot: unknown, sessionId: string, active: boolean) => string | null
   }
 }
 
-;(globalThis as unknown as { window: unknown }).window = {
-  __ModuleLoader__: {
-    load(entry: typeof registration) {
-      registration = entry
-    },
-  },
-}
-await import('../client.js')
-
-assert.equal(registration!.id, '@miorin/dsh-macos-window-projection')
-const plugin = registration!.factory((id) => {
-  if (id === 'react/jsx-runtime') return { jsx: () => null, jsxs: () => null, Fragment: Symbol('Fragment') }
-  if (id === 'react-dom') return { createPortal: (node: unknown) => node }
-  if (id === 'react') {
-    return {
-      createElement: () => null,
-      useCallback: (fn: unknown) => fn,
-      useEffect: () => {},
-      useMemo: (fn: () => unknown) => fn(),
-      useRef: (v: unknown) => ({ current: v }),
-      useState: (v: unknown) => [v, () => {}],
-      useSyncExternalStore: (_sub: unknown, getSnap: () => unknown) => getSnap(),
-    }
-  }
-  if (id === '@deepseek-ai/dsh-client-ui-primitives') {
-    return {
-      Button: () => null,
-      Input: () => null,
-      MenuItemButton: () => null,
-      SegmentedControl: () => null,
-      Switch: () => null,
-      Tag: () => null,
-      Tooltip: ({ children }: { children?: unknown }) => children ?? null,
-      IconCheckOutlineRegular: () => null,
-      IconPlusOutlineRegular: () => null,
-      IconRefreshOutlineRegular: () => null,
-      IconRightUpOutlineRegular: () => null,
-      IconSearchOutlineRegular: () => null,
-      IconSettingsOutlineRegular: () => null,
-      IconTrashOutlineRegular: () => null,
-    }
-  }
-  throw new Error(`Unexpected runtime require: ${id}`)
+const bundle = loadClientBundle<ClientPluginExport>(new URL('../client.js', import.meta.url), {
+  expectedId: '@miorin/dsh-macos-window-projection',
 })
-
-function makeMemoryStorage(): Storage {
-  const data = new Map<string, string>()
-  return {
-    get length() { return data.size },
-    clear() { data.clear() },
-    getItem(key: string) { return data.get(key) ?? null },
-    key(index: number) { return [...data.keys()][index] ?? null },
-    removeItem(key: string) { data.delete(key) },
-    setItem(key: string, value: string) { data.set(key, value) },
-  }
-}
+const plugin = bundle.plugin
 
 function fakeContext(
   localeCode: 'zh' | 'en' = 'zh',
@@ -119,91 +72,33 @@ function fakeContext(
     services?: Readonly<Record<string, unknown>>
   },
 ) {
-  const effects: { label?: string; dispose: () => void }[] = []
-  const locales = new Map<string, Record<string, Record<string, string>>>()
-  const slots = new Map<string, { options: Record<string, unknown>; component: unknown }[]>()
   const selectedPanels: (string | null)[] = []
-  const panelListeners = new Set<() => void>()
-  let activePanelId: string | null = null
-
-  const notifyPanelListeners = () => {
-    for (const listener of panelListeners) {
-      listener()
-    }
-  }
-
-  const ctx = {
-    ...(options?.services !== undefined ? { get: (name: string) => options.services?.[name] } : {}),
-    effect(install: () => () => void, label?: string) {
-      const dispose = install()
-      effects.push({ label, dispose })
-      return dispose
-    },
-    locale: {
-      register(namespace: string, labels: Record<string, Record<string, string>>) {
-        locales.set(namespace, labels)
-        return () => {
-          locales.delete(namespace)
-        }
-      },
-      bind(namespace: string) {
-        return (key: string, params?: Record<string, unknown>) => {
-          let text = locales.get(namespace)?.[localeCode]?.[key] ?? key
-          if (params) {
-            for (const [k, v] of Object.entries(params)) {
-              text = text.replaceAll(`{${k}}`, String(v))
-            }
-          }
-          return text
-        }
-      },
-    },
-    slots: {
-      inject(_name: string, register: () => () => void) {
-        return register()
-      },
-      register(options: { name: string } & Record<string, unknown>, component: unknown) {
-        const list = slots.get(options.name) ?? []
-        const entry = { options, component }
-        list.push(entry)
-        slots.set(options.name, list)
-        return () => {
-          const current = slots.get(options.name) ?? []
-          slots.set(options.name, current.filter((item) => item !== entry))
-        }
-      },
-    },
-    layout: {
-      panelInfo: {
-        getSnapshot: () => ({ activePanelId }),
-        subscribe(listener: () => void) {
-          panelListeners.add(listener)
-          return () => {
-            panelListeners.delete(listener)
-          }
-        },
-      },
-      selectPanel(id: string | null) {
-        if (id !== null && options?.rejectPanels?.has(id)) {
-          throw new Error(`Unknown panel: ${id}`)
-        }
-        activePanelId = id
-        selectedPanels.push(id)
-        notifyPanelListeners()
-      },
+  const panelInfo = createObservableSource<{ activePanelId: string | null }>({ activePanelId: null })
+  const layout = {
+    panelInfo,
+    selectPanel(id: string | null) {
+      if (id !== null && options?.rejectPanels?.has(id)) {
+        throw new Error(`Unknown panel: ${id}`)
+      }
+      panelInfo.set({ activePanelId: id })
+      selectedPanels.push(id)
     },
   }
+  const ctx = createTestContext({
+    activeLocale: localeCode,
+    services: {
+      ...options?.services,
+      layout,
+    },
+  })
 
   return {
     ctx,
-    effects,
-    locales,
-    slots,
+    panelInfo,
     selectedPanels,
-    getActivePanel: () => activePanelId,
+    getActivePanel: () => panelInfo.getSnapshot().activePanelId,
     setActivePanel(id: string | null) {
-      activePanelId = id
-      notifyPanelListeners()
+      panelInfo.set({ activePanelId: id })
     },
   }
 }
@@ -222,8 +117,8 @@ test('declares the services it injects', () => {
 })
 
 test('registers detail settings, dynamic per-app sidebar launchers, handles removal & teardown', () => {
-  const storage = makeMemoryStorage()
-  const { ctx, effects, locales, slots } = fakeContext('zh')
+  const storage = createMemoryStorage()
+  const { ctx, panelInfo } = fakeContext('zh')
   const detachedCalls: unknown[] = []
   const fakeApi = {
     status: async () => ({
@@ -251,9 +146,9 @@ test('registers detail settings, dynamic per-app sidebar launchers, handles remo
   plugin.apply(ctx, { storage, api: fakeApi })
 
   // 8-locale dictionary registered
-  assert.ok(locales.has('dsh-macos-window-projection'))
-  const registeredLocales = locales.get('dsh-macos-window-projection')!
-  assert.equal(Object.keys(registeredLocales).length, 8)
+  assert.ok(ctx.locale.hasNamespace('dsh-macos-window-projection'))
+  const registeredLocales = ctx.locale.getNamespace('dsh-macos-window-projection')!
+  assertEightLocaleParity(registeredLocales)
   for (const [code, dict] of Object.entries(registeredLocales)) {
     assert.ok(typeof dict.actionRelease === 'string' && dict.actionRelease.length > 0, `${code} missing actionRelease`)
     assert.ok(typeof dict.actionReleaseTooltip === 'string' && dict.actionReleaseTooltip.length > 0, `${code} missing actionReleaseTooltip`)
@@ -274,19 +169,19 @@ test('registers detail settings, dynamic per-app sidebar launchers, handles remo
   }
 
   // Plugin Detail settings and sidebar More menu actions registered
-  const configEntries = slots.get('plugins.bundle.config') ?? []
+  const configEntries = ctx.slots.entries('plugins.bundle.config')
   assert.equal(configEntries.length, 1)
   assert.equal(configEntries[0]!.options.key, '@miorin/dsh-macos-window-projection')
 
-  const actionEntries = slots.get('sidebar.panellist.actions') ?? []
+  const actionEntries = ctx.slots.entries('sidebar.panellist.actions')
   assert.equal(actionEntries.length, 1)
   assert.equal(actionEntries[0]!.options.id, 'dsh-macos-window-projection:actions')
 
   // A fresh install, unreadable data, and blocked storage all start without any app
-  assert.equal((slots.get('sidebar.panellist') ?? []).length, 0)
-  assert.equal((slots.get('main') ?? []).length, 0)
+  assert.equal(ctx.slots.entries('sidebar.panellist').length, 0)
+  assert.equal(ctx.slots.entries('main').length, 0)
   assert.equal(storage.getItem(plugin.__test.APPS_STORAGE_KEY), null)
-  const corrupt = makeMemoryStorage()
+  const corrupt = createMemoryStorage()
   corrupt.setItem(plugin.__test.APPS_STORAGE_KEY, '{')
   for (const unreadable of [corrupt, undefined]) {
     assert.deepEqual(plugin.__test.createAppStore(unreadable).getSnapshot(), [])
@@ -316,7 +211,7 @@ test('registers detail settings, dynamic per-app sidebar launchers, handles remo
   // Saved apps, including a Finder entry kept from earlier versions, register below Plugins in order
   const storeCtx = fakeContext('zh')
   plugin.apply(storeCtx.ctx, { storage, api: fakeApi })
-  const twoPanels = storeCtx.slots.get('sidebar.panellist') ?? []
+  const twoPanels = storeCtx.ctx.slots.entries('sidebar.panellist')
   assert.equal(twoPanels.length, 2)
   assert.equal(twoPanels[0]!.options.id, 'external-app:com.apple.finder')
   assert.equal(twoPanels[0]!.options.order, 1)
@@ -327,22 +222,24 @@ test('registers detail settings, dynamic per-app sidebar launchers, handles remo
 
   // Removing an active app navigates back to conversation and cleans up slots
   storeCtx.setActivePanel('external-app:com.apple.finder')
-  for (const effect of storeCtx.effects) effect.dispose()
+  storeCtx.ctx.disposeSync()
   assert.deepEqual(storeCtx.selectedPanels, [null])
-  assert.equal((storeCtx.slots.get('sidebar.panellist') ?? []).length, 0)
-  assert.equal((storeCtx.slots.get('main') ?? []).length, 0)
-  for (const effect of effects) effect.dispose()
-  assert.equal(locales.has('dsh-macos-window-projection'), false)
-  assert.equal((slots.get('plugins.bundle.config') ?? []).length, 0)
-  assert.equal((slots.get('sidebar.panellist.actions') ?? []).length, 0)
-  assert.equal((slots.get('sidebar.panellist') ?? []).length, 0)
-  assert.equal((slots.get('main') ?? []).length, 0)
+  assert.equal(storeCtx.ctx.slots.entries('sidebar.panellist').length, 0)
+  assert.equal(storeCtx.ctx.slots.entries('main').length, 0)
+  storeCtx.ctx.assertClean([storeCtx.panelInfo])
+  ctx.disposeSync()
+  assert.equal(ctx.locale.hasNamespace('dsh-macos-window-projection'), false)
+  assert.equal(ctx.slots.entries('plugins.bundle.config').length, 0)
+  assert.equal(ctx.slots.entries('sidebar.panellist.actions').length, 0)
+  assert.equal(ctx.slots.entries('sidebar.panellist').length, 0)
+  assert.equal(ctx.slots.entries('main').length, 0)
+  ctx.assertClean([panelInfo])
 
   assert.equal(detachedCalls.length, 0)
 })
 
 test('preferences store defaults hover focus on, preview/return off, and drag mode lock; persists toggles cleanly', () => {
-  const storage = makeMemoryStorage()
+  const storage = createMemoryStorage()
   const store = plugin.__test.createPreferencesStore(storage)
   assert.equal(store.getSnapshot().autoFocusOnHover, true)
   assert.equal(store.getSnapshot().previewEnabled, false)
@@ -608,9 +505,9 @@ test('runtime store manages active actions safely and maps sidebar status tones'
 })
 
 test('auto-selects panel when activationRequest arrives and deduplicates seq', () => {
-  const storage = makeMemoryStorage()
+  const storage = createMemoryStorage()
   plugin.__test.createAppStore(storage).add(FINDER_APP)
-  const { ctx, effects, selectedPanels } = fakeContext('zh')
+  const { ctx, panelInfo, selectedPanels } = fakeContext('zh')
   const runtimeStore = plugin.__test.createProjectionRuntimeStore()
   const fakeApi = {
     status: async () => ({
@@ -670,7 +567,8 @@ test('auto-selects panel when activationRequest arrives and deduplicates seq', (
   })
   assert.deepEqual(selectedPanels, ['external-app:com.apple.finder'])
 
-  for (const effect of effects) effect.dispose()
+  ctx.disposeSync()
+  ctx.assertClean([panelInfo])
   assert.deepEqual(selectedPanels, ['external-app:com.apple.finder', null])
   runtimeStore.publish({
     ...base,
@@ -680,8 +578,8 @@ test('auto-selects panel when activationRequest arrives and deduplicates seq', (
   runtimeStore.dispose()
 })
 
-test('returns to previous non-external DSH panel on hostFocusRequest when toggle enabled', () => {
-  const storage = makeMemoryStorage()
+test('returns to previous non-external DSH panel on hostFocusRequest when toggle enabled', (t) => {
+  const storage = createMemoryStorage()
   plugin.__test.createAppStore(storage).add(FINDER_APP)
   storage.setItem(
     plugin.__test.PREFERENCES_STORAGE_KEY,
@@ -696,155 +594,144 @@ test('returns to previous non-external DSH panel on hostFocusRequest when toggle
     appPath: '/System/Applications/Calculator.app',
   })
 
-  const storageListeners = new Set<(event: { key: string | null }) => void>()
-  const prevWindow = (globalThis as unknown as { window: Record<string, unknown> }).window
-  prevWindow.addEventListener = (type: string, listener: (event: { key: string | null }) => void) => {
-    if (type === 'storage') storageListeners.add(listener)
-  }
-  prevWindow.removeEventListener = (type: string, listener: (event: { key: string | null }) => void) => {
-    if (type === 'storage') storageListeners.delete(listener)
-  }
+  const dom = installDomEnvironment({ fromUrl: import.meta.url })
+  t.after(dom.restore)
 
-  try {
-    const rejectPanels = new Set(['stale-panel'])
-    const { ctx, effects, selectedPanels, setActivePanel, getActivePanel } = fakeContext('zh', { rejectPanels })
-    const runtimeStore = plugin.__test.createProjectionRuntimeStore()
-    const fakeApi = {
-      status: async () => ({
-        supported: true,
-        platform: 'darwin',
-        state: 'idle',
-        permissions: { accessibility: true, screenRecording: false },
-        dshPid: 1000,
-        dshWindowFound: true,
-        session: null,
-        managedSessionIds: [],
-        activationRequest: null,
-        hostFocusRequest: null,
-        minSize: null,
-        previewFrame: null,
-        lastError: null,
-      }),
-      subscribe: () => () => {},
-      requestPermissions: async () => ({}),
-      setOptions: async () => ({ ok: true }),
-      detach: async () => ({}),
-      resolveApp: async () => ({ found: false, query: 'Finder' }),
-    }
-
-    plugin.apply(ctx, { storage, api: fakeApi, runtimeStore })
-
-    const base = {
+  const rejectPanels = new Set(['stale-panel'])
+  const { ctx, panelInfo, selectedPanels, setActivePanel, getActivePanel } = fakeContext('zh', { rejectPanels })
+  const runtimeStore = plugin.__test.createProjectionRuntimeStore()
+  const fakeApi = {
+    status: async () => ({
       supported: true,
       platform: 'darwin',
-      state: 'hostActive',
+      state: 'idle',
       permissions: { accessibility: true, screenRecording: false },
       dshPid: 1000,
       dshWindowFound: true,
       session: null,
-      managedSessionIds: ['external-app:com.apple.finder', 'external-app:com.apple.calculator'],
+      managedSessionIds: [],
+      activationRequest: null,
+      hostFocusRequest: null,
       minSize: null,
       previewFrame: null,
       lastError: null,
-    }
-
-    // Disabled toggle ignores hostFocusRequest and consumes seq so enabling later does not replay it.
-    setActivePanel('external-app:com.apple.finder')
-    runtimeStore.publish({
-      ...base,
-      hostFocusRequest: { sessionId: 'external-app:com.apple.finder', seq: 1 },
-    })
-    assert.deepEqual(selectedPanels, [])
-    assert.equal(getActivePanel(), 'external-app:com.apple.finder')
-
-    // Enable toggle live via storage sync event + verify stale seq 1 is not replayed.
-    storage.setItem(
-      plugin.__test.PREFERENCES_STORAGE_KEY,
-      JSON.stringify({ returnToPreviousPanel: true }),
-    )
-    for (const listener of storageListeners) {
-      listener({ key: plugin.__test.PREFERENCES_STORAGE_KEY })
-    }
-    runtimeStore.publish({
-      ...base,
-      hostFocusRequest: { sessionId: 'external-app:com.apple.finder', seq: 1 },
-    })
-    assert.deepEqual(selectedPanels, [])
-
-    // Next sequence event now jumps directly back to remembered Conversation (null).
-    runtimeStore.publish({
-      ...base,
-      hostFocusRequest: { sessionId: 'external-app:com.apple.finder', seq: 2 },
-    })
-    assert.deepEqual(selectedPanels, [null])
-    assert.equal(getActivePanel(), null)
-
-    // Re-test live tracking of non-external panel ('plugins') & multi-app switching.
-    for (const effect of effects) effect.dispose()
-    runtimeStore.dispose()
-
-    const liveRuntime = plugin.__test.createProjectionRuntimeStore()
-    const second = fakeContext('zh', { rejectPanels })
-    second.setActivePanel('plugins')
-    plugin.apply(second.ctx, { storage, api: fakeApi, runtimeStore: liveRuntime })
-
-    // Switching through two external apps must NOT overwrite the remembered non-external panel ('plugins').
-    second.setActivePanel('external-app:com.apple.finder')
-    second.setActivePanel('external-app:com.apple.calculator')
-
-    // Mismatched sessionId must not navigate away.
-    liveRuntime.publish({
-      ...base,
-      hostFocusRequest: { sessionId: 'external-app:com.apple.finder', seq: 1 },
-    })
-    assert.deepEqual(second.selectedPanels, [])
-
-    // Matching hostFocusRequest returns directly to 'plugins'.
-    liveRuntime.publish({
-      ...base,
-      hostFocusRequest: { sessionId: 'external-app:com.apple.calculator', seq: 2 },
-    })
-    assert.deepEqual(second.selectedPanels, ['plugins'])
-    assert.equal(second.getActivePanel(), 'plugins')
-
-    // Conversation (null) is preserved across external app switches.
-    second.setActivePanel(null)
-    second.setActivePanel('external-app:com.apple.finder')
-    liveRuntime.publish({
-      ...base,
-      hostFocusRequest: { sessionId: 'external-app:com.apple.finder', seq: 3 },
-    })
-    assert.deepEqual(second.selectedPanels, ['plugins', null])
-
-    // Works when external panel was entered via activationRequest auto-select from 'plugins'.
-    second.setActivePanel('plugins')
-    liveRuntime.publish({
-      ...base,
-      state: 'liveAttached',
-      activationRequest: { sessionId: 'external-app:com.apple.finder', seq: 1 },
-    })
-    assert.equal(second.getActivePanel(), 'external-app:com.apple.finder')
-    liveRuntime.publish({
-      ...base,
-      hostFocusRequest: { sessionId: 'external-app:com.apple.finder', seq: 4 },
-    })
-    assert.equal(second.getActivePanel(), 'plugins')
-
-    // Fallback to Conversation (null) if a remembered panel throws when selected (e.g. removed panel).
-    second.setActivePanel('stale-panel')
-    second.setActivePanel('external-app:com.apple.finder')
-    liveRuntime.publish({
-      ...base,
-      hostFocusRequest: { sessionId: 'external-app:com.apple.finder', seq: 5 },
-    })
-    assert.equal(second.getActivePanel(), null)
-
-    for (const effect of second.effects) effect.dispose()
-    liveRuntime.dispose()
-  } finally {
-    delete prevWindow.addEventListener
-    delete prevWindow.removeEventListener
+    }),
+    subscribe: () => () => {},
+    requestPermissions: async () => ({}),
+    setOptions: async () => ({ ok: true }),
+    detach: async () => ({}),
+    resolveApp: async () => ({ found: false, query: 'Finder' }),
   }
+
+  plugin.apply(ctx, { storage, api: fakeApi, runtimeStore })
+
+  const base = {
+    supported: true,
+    platform: 'darwin',
+    state: 'hostActive',
+    permissions: { accessibility: true, screenRecording: false },
+    dshPid: 1000,
+    dshWindowFound: true,
+    session: null,
+    managedSessionIds: ['external-app:com.apple.finder', 'external-app:com.apple.calculator'],
+    minSize: null,
+    previewFrame: null,
+    lastError: null,
+  }
+
+  // Disabled toggle ignores hostFocusRequest and consumes seq so enabling later does not replay it.
+  setActivePanel('external-app:com.apple.finder')
+  runtimeStore.publish({
+    ...base,
+    hostFocusRequest: { sessionId: 'external-app:com.apple.finder', seq: 1 },
+  })
+  assert.deepEqual(selectedPanels, [])
+  assert.equal(getActivePanel(), 'external-app:com.apple.finder')
+
+  // Enable toggle live via storage sync event + verify stale seq 1 is not replayed.
+  storage.setItem(
+    plugin.__test.PREFERENCES_STORAGE_KEY,
+    JSON.stringify({ returnToPreviousPanel: true }),
+  )
+  dom.dispatchStorageEvent({ key: plugin.__test.PREFERENCES_STORAGE_KEY })
+  runtimeStore.publish({
+    ...base,
+    hostFocusRequest: { sessionId: 'external-app:com.apple.finder', seq: 1 },
+  })
+  assert.deepEqual(selectedPanels, [])
+
+  // Next sequence event now jumps directly back to remembered Conversation (null).
+  runtimeStore.publish({
+    ...base,
+    hostFocusRequest: { sessionId: 'external-app:com.apple.finder', seq: 2 },
+  })
+  assert.deepEqual(selectedPanels, [null])
+  assert.equal(getActivePanel(), null)
+
+  // Re-test live tracking of non-external panel ('plugins') & multi-app switching.
+  ctx.disposeSync()
+  ctx.assertClean([panelInfo])
+  runtimeStore.dispose()
+
+  const liveRuntime = plugin.__test.createProjectionRuntimeStore()
+  const second = fakeContext('zh', { rejectPanels })
+  second.setActivePanel('plugins')
+  plugin.apply(second.ctx, { storage, api: fakeApi, runtimeStore: liveRuntime })
+
+  // Switching through two external apps must NOT overwrite the remembered non-external panel ('plugins').
+  second.setActivePanel('external-app:com.apple.finder')
+  second.setActivePanel('external-app:com.apple.calculator')
+
+  // Mismatched sessionId must not navigate away.
+  liveRuntime.publish({
+    ...base,
+    hostFocusRequest: { sessionId: 'external-app:com.apple.finder', seq: 1 },
+  })
+  assert.deepEqual(second.selectedPanels, [])
+
+  // Matching hostFocusRequest returns directly to 'plugins'.
+  liveRuntime.publish({
+    ...base,
+    hostFocusRequest: { sessionId: 'external-app:com.apple.calculator', seq: 2 },
+  })
+  assert.deepEqual(second.selectedPanels, ['plugins'])
+  assert.equal(second.getActivePanel(), 'plugins')
+
+  // Conversation (null) is preserved across external app switches.
+  second.setActivePanel(null)
+  second.setActivePanel('external-app:com.apple.finder')
+  liveRuntime.publish({
+    ...base,
+    hostFocusRequest: { sessionId: 'external-app:com.apple.finder', seq: 3 },
+  })
+  assert.deepEqual(second.selectedPanels, ['plugins', null])
+
+  // Works when external panel was entered via activationRequest auto-select from 'plugins'.
+  second.setActivePanel('plugins')
+  liveRuntime.publish({
+    ...base,
+    state: 'liveAttached',
+    activationRequest: { sessionId: 'external-app:com.apple.finder', seq: 1 },
+  })
+  assert.equal(second.getActivePanel(), 'external-app:com.apple.finder')
+  liveRuntime.publish({
+    ...base,
+    hostFocusRequest: { sessionId: 'external-app:com.apple.finder', seq: 4 },
+  })
+  assert.equal(second.getActivePanel(), 'plugins')
+
+  // Fallback to Conversation (null) if a remembered panel throws when selected (e.g. removed panel).
+  second.setActivePanel('stale-panel')
+  second.setActivePanel('external-app:com.apple.finder')
+  liveRuntime.publish({
+    ...base,
+    hostFocusRequest: { sessionId: 'external-app:com.apple.finder', seq: 5 },
+  })
+  assert.equal(second.getActivePanel(), null)
+
+  second.ctx.disposeSync()
+  second.ctx.assertClean([second.panelInfo])
+  liveRuntime.dispose()
 })
 
 function createFakeSessionEnv(options?: {
@@ -1103,7 +990,7 @@ test('sessionFocusBridge suspends mainView while keeping session retained and ha
 })
 
 test('suspends DSH session focus on liveAttached external app and restores on return to conversation or unload', () => {
-  const storage = makeMemoryStorage()
+  const storage = createMemoryStorage()
   plugin.__test.createAppStore(storage).add(FINDER_APP)
   const appStore = plugin.__test.createAppStore(storage)
   appStore.add({
@@ -1119,7 +1006,7 @@ test('suspends DSH session focus on liveAttached external app and restores on re
     initialSessionId: 'session-1',
     selectPanel: (id) => contextSelectPanel?.(id),
   })
-  const { ctx, effects, setActivePanel, getActivePanel } = fakeContext('zh', { services: env.services })
+  const { ctx, panelInfo, setActivePanel, getActivePanel } = fakeContext('zh', { services: env.services })
   contextSelectPanel = ctx.layout.selectPanel.bind(ctx.layout)
   const runtimeStore = plugin.__test.createProjectionRuntimeStore()
   const fakeApi = {
@@ -1258,38 +1145,52 @@ test('suspends DSH session focus on liveAttached external app and restores on re
   })
   secondCtx.setActivePanel('plugins')
   assert.equal(secondEnv.uiWorkspace.mainReference, undefined)
-  for (const effect of secondCtx.effects) effect.dispose()
+  secondCtx.ctx.disposeSync()
+  secondCtx.ctx.assertClean([secondCtx.panelInfo])
   assert.equal(secondCtx.getActivePanel(), 'plugins')
   assert.equal(secondEnv.uiWorkspace.mainReference?.sessionId, 'session-1')
   assert.deepEqual(secondEnv.retainedByRecord('session-1'), { mainView: 1 })
 
-  for (const effect of effects) effect.dispose()
+  ctx.disposeSync()
+  ctx.assertClean([panelInfo])
   assert.equal(getActivePanel(), null)
   runtimeStore.dispose()
   secondRuntime.dispose()
 })
 
-test('pushes configured apps on macOS startup and re-syncs roster changes into runtimeStore', async () => {
-  const storage = makeMemoryStorage()
-  const storageListeners = new Set<(event: { key: string | null }) => void>()
-  const prevWindow = (globalThis as unknown as { window: Record<string, unknown> }).window
-  const prevDoc = (globalThis as unknown as { document?: unknown }).document
-  prevWindow.addEventListener = (type: string, listener: (event: { key: string | null }) => void) => {
-    if (type === 'storage') storageListeners.add(listener)
-  }
-  prevWindow.removeEventListener = (type: string, listener: (event: { key: string | null }) => void) => {
-    if (type === 'storage') storageListeners.delete(listener)
-  }
-  ;(globalThis as unknown as { document: unknown }).document = {
-    documentElement: { dataset: { platform: 'darwin' } },
-  }
+test('pushes configured apps on macOS startup and re-syncs roster changes into runtimeStore', async (t) => {
+  const storage = createMemoryStorage()
+  const dom = installDomEnvironment({ fromUrl: import.meta.url })
+  t.after(dom.restore)
+  dom.document.documentElement.dataset.platform = 'darwin'
 
-  try {
-    const syncCalls: { apps: readonly { sessionId: string; bundleId: string; appPath?: string }[] }[] = []
-    const { ctx, effects } = fakeContext('zh')
-    const runtimeStore = plugin.__test.createProjectionRuntimeStore()
-    const fakeApi = {
-      status: async () => ({
+  const syncCalls: { apps: readonly { sessionId: string; bundleId: string; appPath?: string }[] }[] = []
+  const { ctx, panelInfo } = fakeContext('zh')
+  const runtimeStore = plugin.__test.createProjectionRuntimeStore()
+  const fakeApi = {
+    status: async () => ({
+      supported: true,
+      platform: 'darwin',
+      state: 'idle',
+      permissions: { accessibility: true, screenRecording: false },
+      dshPid: 1000,
+      dshWindowFound: true,
+      session: null,
+      managedSessionIds: [],
+      activationRequest: null,
+      hostFocusRequest: null,
+      minSize: null,
+      previewFrame: null,
+      lastError: null,
+    }),
+    subscribe: () => () => {},
+    requestPermissions: async () => ({}),
+    setOptions: async () => ({ ok: true }),
+    detach: async () => ({}),
+    resolveApp: async () => ({ found: false, query: 'Finder' }),
+    syncApps: async (input: { apps: readonly { sessionId: string; bundleId: string; appPath?: string }[] }) => {
+      syncCalls.push(input)
+      return {
         supported: true,
         platform: 'darwin',
         state: 'idle',
@@ -1297,124 +1198,86 @@ test('pushes configured apps on macOS startup and re-syncs roster changes into r
         dshPid: 1000,
         dshWindowFound: true,
         session: null,
-        managedSessionIds: [],
-        activationRequest: null,
-        hostFocusRequest: null,
+        managedSessionIds: input.apps.map((app) => app.sessionId),
         minSize: null,
         previewFrame: null,
         lastError: null,
-      }),
-      subscribe: () => () => {},
-      requestPermissions: async () => ({}),
-      setOptions: async () => ({ ok: true }),
-      detach: async () => ({}),
-      resolveApp: async () => ({ found: false, query: 'Finder' }),
-      syncApps: async (input: { apps: readonly { sessionId: string; bundleId: string; appPath?: string }[] }) => {
-        syncCalls.push(input)
-        return {
-          supported: true,
-          platform: 'darwin',
-          state: 'idle',
-          permissions: { accessibility: true, screenRecording: false },
-          dshPid: 1000,
-          dshWindowFound: true,
-          session: null,
-          managedSessionIds: input.apps.map((app) => app.sessionId),
-          minSize: null,
-          previewFrame: null,
-          lastError: null,
-        }
-      },
-    }
-
-    plugin.apply(ctx, { storage, api: fakeApi, runtimeStore })
-    await Promise.resolve()
-
-    // An empty roster leaves the native helper unstarted.
-    assert.equal(syncCalls.length, 0)
-    const externalStore = plugin.__test.createAppStore(storage)
-    const notifyStorage = async () => {
-      for (const listener of storageListeners) listener({ key: plugin.__test.APPS_STORAGE_KEY })
-      await Promise.resolve()
-    }
-
-    // The first app syncs at once and makes its pre-existing open window releasable.
-    externalStore.add(FINDER_APP)
-    await notifyStorage()
-    assert.equal(syncCalls.length, 1)
-    assert.deepEqual(syncCalls[0]?.apps.map((a) => a.bundleId), ['com.apple.finder'])
-    assert.equal(plugin.__test.canReleasePanel(runtimeStore.getSnapshot(), 'external-app:com.apple.finder'), true)
-
-    // Adding an app via storage sync pushes the updated roster automatically.
-    externalStore.add({
-      id: 'com.apple.calculator',
-      query: 'Calculator',
-      displayName: 'Calculator',
-      bundleId: 'com.apple.calculator',
-      appPath: '/System/Applications/Calculator.app',
-    })
-    await notifyStorage()
-
-    assert.equal(syncCalls.length, 2)
-    assert.deepEqual(syncCalls[1]?.apps.map((a) => a.bundleId), ['com.apple.finder', 'com.apple.calculator'])
-    assert.equal(plugin.__test.canReleasePanel(runtimeStore.getSnapshot(), 'external-app:com.apple.calculator'), true)
-
-    // Clearing the list still reaches the host, so it can drop the removed apps.
-    externalStore.remove('com.apple.finder')
-    externalStore.remove('com.apple.calculator')
-    await notifyStorage()
-    assert.deepEqual(syncCalls.at(-1)?.apps, [])
-
-    for (const effect of effects) effect.dispose()
-    runtimeStore.dispose()
-
-    // A saved roster syncs on startup.
-    externalStore.add(FINDER_APP)
-    const nextCtx = fakeContext('zh')
-    const nextRuntime = plugin.__test.createProjectionRuntimeStore()
-    syncCalls.length = 0
-    plugin.apply(nextCtx.ctx, { storage, api: fakeApi, runtimeStore: nextRuntime })
-    await Promise.resolve()
-    assert.deepEqual(syncCalls.map((call) => call.apps.map((a) => a.bundleId)), [['com.apple.finder']])
-    for (const effect of nextCtx.effects) effect.dispose()
-    nextRuntime.dispose()
-  } finally {
-    delete prevWindow.addEventListener
-    delete prevWindow.removeEventListener
-    if (prevDoc === undefined) {
-      delete (globalThis as unknown as { document?: unknown }).document
-    } else {
-      ;(globalThis as unknown as { document?: unknown }).document = prevDoc
-    }
+      }
+    },
   }
+
+  plugin.apply(ctx, { storage, api: fakeApi, runtimeStore })
+  await Promise.resolve()
+
+  // An empty roster leaves the native helper unstarted.
+  assert.equal(syncCalls.length, 0)
+  const externalStore = plugin.__test.createAppStore(storage)
+  const notifyStorage = async () => {
+    dom.dispatchStorageEvent({ key: plugin.__test.APPS_STORAGE_KEY })
+    await Promise.resolve()
+  }
+
+  // The first app syncs at once and makes its pre-existing open window releasable.
+  externalStore.add(FINDER_APP)
+  await notifyStorage()
+  assert.equal(syncCalls.length, 1)
+  assert.deepEqual(syncCalls[0]?.apps.map((a) => a.bundleId), ['com.apple.finder'])
+  assert.equal(plugin.__test.canReleasePanel(runtimeStore.getSnapshot(), 'external-app:com.apple.finder'), true)
+
+  // Adding an app via storage sync pushes the updated roster automatically.
+  externalStore.add({
+    id: 'com.apple.calculator',
+    query: 'Calculator',
+    displayName: 'Calculator',
+    bundleId: 'com.apple.calculator',
+    appPath: '/System/Applications/Calculator.app',
+  })
+  await notifyStorage()
+
+  assert.equal(syncCalls.length, 2)
+  assert.deepEqual(syncCalls[1]?.apps.map((a) => a.bundleId), ['com.apple.finder', 'com.apple.calculator'])
+  assert.equal(plugin.__test.canReleasePanel(runtimeStore.getSnapshot(), 'external-app:com.apple.calculator'), true)
+
+  // Clearing the list still reaches the host, so it can drop the removed apps.
+  externalStore.remove('com.apple.finder')
+  externalStore.remove('com.apple.calculator')
+  await notifyStorage()
+  assert.deepEqual(syncCalls.at(-1)?.apps, [])
+
+  ctx.disposeSync()
+  ctx.assertClean([panelInfo])
+  runtimeStore.dispose()
+
+  // A saved roster syncs on startup.
+  externalStore.add(FINDER_APP)
+  const nextCtx = fakeContext('zh')
+  const nextRuntime = plugin.__test.createProjectionRuntimeStore()
+  syncCalls.length = 0
+  plugin.apply(nextCtx.ctx, { storage, api: fakeApi, runtimeStore: nextRuntime })
+  await Promise.resolve()
+  assert.deepEqual(syncCalls.map((call) => call.apps.map((a) => a.bundleId)), [['com.apple.finder']])
+  nextCtx.ctx.disposeSync()
+  nextCtx.ctx.assertClean([nextCtx.panelInfo])
+  nextRuntime.dispose()
 })
 
-test('apply ignores non-option SyncedConfig proxies passed by DSH 0.2.3 client boot', () => {
-  const { ctx, effects } = fakeContext('zh')
+test('apply ignores non-option SyncedConfig proxies passed by DSH 0.2.3 client boot', (t) => {
+  const dom = installDomEnvironment({ fromUrl: import.meta.url })
+  t.after(dom.restore)
+  dom.document.documentElement.dataset.platform = 'darwin'
+  Object.defineProperty(dom.document, 'head', { value: null, configurable: true })
+  const { ctx, panelInfo } = fakeContext('zh')
   const syncedConfigProxy = new Proxy({}, {
     get(_target, prop) {
       if (typeof prop === 'symbol') return undefined
       return new Proxy({}, {})
     },
   })
-  const prevDoc = (globalThis as unknown as { document?: unknown }).document
-  ;(globalThis as unknown as { document?: unknown }).document = {
-    dataset: { platform: 'darwin' },
-    documentElement: { dataset: { platform: 'darwin' } },
-    head: null,
-  }
-  try {
-    assert.doesNotThrow(() => {
-      plugin.apply(ctx, syncedConfigProxy as never)
-    })
-    for (const effect of effects.reverse()) effect.dispose()
-  } finally {
-    if (prevDoc === undefined) {
-      delete (globalThis as unknown as { document?: unknown }).document
-    } else {
-      ;(globalThis as unknown as { document?: unknown }).document = prevDoc
-    }
-  }
+  assert.doesNotThrow(() => {
+    plugin.apply(ctx, syncedConfigProxy as never)
+  })
+  ctx.disposeSync()
+  ctx.assertClean([panelInfo])
 })
 
 function idleDarwinSnapshot(managedSessionIds: readonly string[] = []) {
@@ -1433,89 +1296,27 @@ function idleDarwinSnapshot(managedSessionIds: readonly string[] = []) {
   }
 }
 
-function loadPluginWithRenderProbe() {
-  const pendingEffects: (() => void)[] = []
-  const node = (type: unknown, props: Record<string, unknown> | null) => ({ type, props: props ?? {} })
-  const primitive = (props?: { children?: unknown }) => props?.children ?? null
-  const renderedPlugin = registration!.factory((id) => {
-    if (id === 'react/jsx-runtime') return { jsx: node, jsxs: node, Fragment: Symbol('Fragment') }
-    if (id === 'react-dom') return { createPortal: (v: unknown) => v }
-    if (id === 'react') {
-      return {
-        createElement: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) =>
-          node(type, { ...(props ?? {}), ...(children.length > 0 ? { children } : {}) }),
-        useCallback: (fn: unknown) => fn,
-        useEffect: (fn: () => void) => { pendingEffects.push(fn) },
-        useMemo: (fn: () => unknown) => fn(),
-        useRef: (v: unknown) => ({ current: v }),
-        useState: (v: unknown) => [typeof v === 'function' ? (v as () => unknown)() : v, () => {}],
-        useSyncExternalStore: (_sub: unknown, getSnap: () => unknown) => getSnap(),
-      }
-    }
-    if (id === '@deepseek-ai/dsh-client-ui-primitives') {
-      return new Proxy({}, { get: () => primitive })
-    }
-    throw new Error(`Unexpected runtime require: ${id}`)
-  })
-
-  const collectText = (tree: unknown): string => {
-    if (typeof tree === 'string' || typeof tree === 'number') return String(tree)
-    if (Array.isArray(tree)) return tree.map(collectText).join(' ')
-    if (tree !== null && typeof tree === 'object') {
-      const el = tree as { type?: unknown; props?: Record<string, unknown> }
-      if (typeof el.type === 'function') return collectText((el.type as (p: unknown) => unknown)(el.props ?? {}))
-      if (el.props !== undefined) {
-        return ['children', 'heading', 'title', 'description']
-          .map((key) => collectText(el.props![key]))
-          .join(' ')
-      }
-    }
-    return ''
-  }
-
-  const flushEffects = () => {
-    const cleanups: (() => void)[] = []
-    for (const run of pendingEffects.splice(0)) {
-      const cleanup = run()
-      if (typeof cleanup === 'function') cleanups.push(cleanup)
-    }
-    return () => {
-      for (const cleanup of cleanups) cleanup()
-    }
-  }
-
-  return { renderedPlugin, collectText, flushEffects }
-}
-
 test('skips projection requests and unusable settings in macOS web browsers and non-darwin desktops while keeping saved apps removable', async () => {
-  const prevWindow = (globalThis as unknown as { window: Record<string, unknown> }).window
-  const prevDoc = (globalThis as unknown as { document?: unknown }).document
-  const prevNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
-
-  prevWindow.addEventListener = () => {}
-  prevWindow.removeEventListener = () => {}
-  Object.defineProperty(globalThis, 'navigator', {
-    value: { platform: 'MacIntel' },
-    configurable: true,
-    enumerable: true,
-  })
-
-  const environments: readonly { readonly label: string; readonly dataset: Record<string, string | undefined> }[] = [
-    { label: 'macOS web browser (no data-platform)', dataset: {} },
-    { label: 'Windows DSH desktop', dataset: { platform: 'win32' } },
-    { label: 'Linux DSH desktop', dataset: { platform: 'linux' } },
+  const environments: readonly { readonly label: string; readonly platform?: string }[] = [
+    { label: 'macOS web browser (no data-platform)' },
+    { label: 'Windows DSH desktop', platform: 'win32' },
+    { label: 'Linux DSH desktop', platform: 'linux' },
   ]
 
-  try {
-    for (const env of environments) {
-      ;(globalThis as unknown as { document: unknown }).document = {
-        documentElement: { dataset: env.dataset, getAttribute: () => null },
+  for (const env of environments) {
+    const dom = installDomEnvironment({ fromUrl: import.meta.url })
+    try {
+      Object.defineProperty(dom.window.navigator, 'platform', {
+        value: 'MacIntel',
+        configurable: true,
+      })
+      if (env.platform !== undefined) {
+        dom.document.documentElement.dataset.platform = env.platform
       }
-      const { renderedPlugin, collectText, flushEffects } = loadPluginWithRenderProbe()
-      const storage = makeMemoryStorage()
-      renderedPlugin.__test.createAppStore(storage).add(FINDER_APP)
-      const { ctx, effects, slots } = fakeContext('zh')
-      const runtimeStore = renderedPlugin.__test.createProjectionRuntimeStore()
+      const storage = createMemoryStorage()
+      plugin.__test.createAppStore(storage).add(FINDER_APP)
+      const { ctx, panelInfo } = fakeContext('zh')
+      const runtimeStore = plugin.__test.createProjectionRuntimeStore()
       const calls: string[] = []
       const fakeApi = {
         status: async () => { calls.push('status'); return idleDarwinSnapshot() },
@@ -1528,12 +1329,12 @@ test('skips projection requests and unusable settings in macOS web browsers and 
         syncApps: async () => { calls.push('syncApps'); return idleDarwinSnapshot() },
       }
 
-      renderedPlugin.apply(ctx, { storage, api: fakeApi, runtimeStore })
+      plugin.apply(ctx, { storage, api: fakeApi, runtimeStore })
       await Promise.resolve()
 
-      const sidebarEntries = slots.get('sidebar.panellist') ?? []
-      const mainEntries = slots.get('main') ?? []
-      const configEntries = slots.get('plugins.bundle.config') ?? []
+      const sidebarEntries = ctx.slots.entries('sidebar.panellist')
+      const mainEntries = ctx.slots.entries('main')
+      const configEntries = ctx.slots.entries('plugins.bundle.config')
       assert.equal(sidebarEntries.length, 1, env.label)
       assert.equal(sidebarEntries[0]!.options.id, 'external-app:com.apple.finder', env.label)
       assert.equal(mainEntries.length, 1, env.label)
@@ -1541,57 +1342,55 @@ test('skips projection requests and unusable settings in macOS web browsers and 
       assert.deepEqual(calls, [], `${env.label}: expected zero startup projection calls`)
 
       const translate = ctx.locale.bind('dsh-macos-window-projection')
+      const roots = bundle.createRootManager()
+      try {
+        // Sidebar launcher icon must not subscribe to SSE in unsupported environments.
+        const sidebarView = roots.mountSlot(sidebarEntries[0]!, {
+          locale: ctx.locale,
+          ownerProps: { size: 16, active: false },
+        })
+        sidebarView.unmount()
+        assert.deepEqual(calls, [], `${env.label}: sidebar icon must not subscribe`)
 
-      // Sidebar launcher icon must not subscribe to SSE in unsupported environments.
-      collectText((sidebarEntries[0]!.component as (p: Record<string, unknown>) => unknown)({ size: 16, active: false, t: translate }))
-      flushEffects()()
-      assert.deepEqual(calls, [], `${env.label}: sidebar icon must not subscribe`)
+        // Main panel shows desktop-only guidance without firing host requests.
+        const mainView = roots.mountSlot(mainEntries[0]!, { locale: ctx.locale })
+        const mainText = mainView.container.textContent ?? ''
+        mainView.unmount()
+        assert.ok(mainText.includes(translate('hintDesktopOnlyTitle')), `${env.label}: missing desktop-only title`)
+        assert.ok(mainText.includes(translate('hintDesktopOnlyDesc')), `${env.label}: missing desktop-only desc`)
+        assert.deepEqual(calls, [], `${env.label}: main panel must skip host requests`)
 
-      // Main panel shows desktop-only guidance without firing host requests.
-      const mainText = collectText((mainEntries[0]!.component as (p: Record<string, unknown>) => unknown)({ t: translate }))
-      flushEffects()()
-      assert.ok(mainText.includes(translate('hintDesktopOnlyTitle')), `${env.label}: missing desktop-only title`)
-      assert.ok(mainText.includes(translate('hintDesktopOnlyDesc')), `${env.label}: missing desktop-only desc`)
-      assert.deepEqual(calls, [], `${env.label}: main panel must skip host requests`)
-
-      // Plugin details shows desktop-only permission guidance without calling status/SSE.
-      const renderSettings = () => {
-        const text = collectText((configEntries[0]!.component as (p: Record<string, unknown>) => unknown)({ view: 'page', t: translate }))
-        flushEffects()()
-        return text
+        // Plugin details shows desktop-only permission guidance without calling status/SSE.
+        const settingsView = roots.mountSlot(configEntries[0]!, {
+          locale: ctx.locale,
+          ownerProps: { view: 'page' },
+        })
+        const settingsText = settingsView.container.textContent ?? ''
+        settingsView.unmount()
+        assert.ok(settingsText.includes(translate('hintDesktopOnlyTitle')), `${env.label}: missing desktop-only title in settings`)
+        assert.ok(settingsText.includes(translate('hintDesktopOnlyDesc')), `${env.label}: missing desktop-only desc in settings`)
+        // A saved app stays listed so it can be removed; controls that cannot take effect are absent.
+        assert.ok(settingsText.includes('Finder'), `${env.label}: saved app must stay removable`)
+        for (const key of ['settingFocusTitle', 'settingAutoFocusLabel', 'settingDragModeLabel', 'settingInputDesc', 'settingAdd']) {
+          assert.ok(!settingsText.includes(translate(key)), `${env.label}: ${key} cannot take effect here`)
+        }
+        assert.deepEqual(calls, [], `${env.label}: settings page must skip status/SSE`)
+      } finally {
+        roots.unmountAll()
       }
-      const settingsText = renderSettings()
-      assert.ok(settingsText.includes(translate('hintDesktopOnlyTitle')), `${env.label}: missing desktop-only title in settings`)
-      assert.ok(settingsText.includes(translate('hintDesktopOnlyDesc')), `${env.label}: missing desktop-only desc in settings`)
-      // A saved app stays listed so it can be removed; controls that cannot take effect are absent.
-      assert.ok(settingsText.includes('Finder'), `${env.label}: saved app must stay removable`)
-      for (const key of ['settingFocusTitle', 'settingAutoFocusLabel', 'settingDragModeLabel', 'settingInputDesc', 'settingAdd']) {
-        assert.ok(!settingsText.includes(translate(key)), `${env.label}: ${key} cannot take effect here`)
-      }
-      assert.deepEqual(calls, [], `${env.label}: settings page must skip status/SSE`)
 
-      for (const effect of effects) effect.dispose()
+      ctx.disposeSync()
+      ctx.assertClean([panelInfo])
       runtimeStore.dispose()
-    }
-  } finally {
-    delete prevWindow.addEventListener
-    delete prevWindow.removeEventListener
-    if (prevDoc === undefined) {
-      delete (globalThis as unknown as { document?: unknown }).document
-    } else {
-      ;(globalThis as unknown as { document?: unknown }).document = prevDoc
-    }
-    if (prevNavigatorDesc === undefined) {
-      delete (globalThis as unknown as { navigator?: unknown }).navigator
-    } else {
-      Object.defineProperty(globalThis, 'navigator', prevNavigatorDesc)
+    } finally {
+      dom.restore()
     }
   }
 })
 
 test('remembers a preference the Host did not receive until a later request delivers it', async () => {
-  const { createPreferencesStore, createOptionsDelivery } = registration!.factory(() => ({})).__test
-  const preferences = createPreferencesStore(makeMemoryStorage())
+  const { createPreferencesStore, createOptionsDelivery } = plugin.__test
+  const preferences = createPreferencesStore(createMemoryStorage())
   const requests: { readonly options: unknown; readonly settle: (ok: boolean) => void }[] = []
   const delivery = createOptionsDelivery(preferences, {
     setOptions: options => new Promise((resolve, reject) => {
@@ -1646,66 +1445,66 @@ test('remembers a preference the Host did not receive until a later request deli
   assert.equal(delivery.getSnapshot(), null)
 })
 
-test('the focus settings say where they are saved and offer a retry when the Host does not receive a change', async () => {
-  const prevDoc = (globalThis as unknown as { document?: unknown }).document
-  ;(globalThis as unknown as { document: unknown }).document = {
-    documentElement: { dataset: { platform: 'darwin' }, getAttribute: () => null },
-  }
-  try {
-    const { renderedPlugin, collectText } = loadPluginWithRenderProbe()
-    const { ctx, effects, slots } = fakeContext('zh')
-    const runtimeStore = renderedPlugin.__test.createProjectionRuntimeStore()
-    let online = false
-    const sent: Record<string, unknown>[] = []
-    renderedPlugin.apply(ctx, {
-      storage: makeMemoryStorage(),
-      runtimeStore,
-      api: {
-        status: async () => idleDarwinSnapshot(),
-        subscribe: () => () => {},
-        detach: async () => idleDarwinSnapshot(),
-        setOptions: async (options: Record<string, unknown>) => {
-          sent.push(options)
-          if (!online) throw new Error('offline')
-          return { ok: true }
-        },
+test('the focus settings say where they are saved and offer a retry when the Host does not receive a change', async (t) => {
+  const dom = installDomEnvironment({ fromUrl: import.meta.url })
+  t.after(dom.restore)
+  dom.document.documentElement.dataset.platform = 'darwin'
+
+  const { ctx, panelInfo } = fakeContext('zh')
+  const runtimeStore = plugin.__test.createProjectionRuntimeStore()
+  let online = false
+  const sent: Record<string, unknown>[] = []
+  plugin.apply(ctx, {
+    storage: createMemoryStorage(),
+    runtimeStore,
+    api: {
+      status: async () => idleDarwinSnapshot(),
+      subscribe: () => () => {},
+      detach: async () => idleDarwinSnapshot(),
+      setOptions: async (options: Record<string, unknown>) => {
+        sent.push(options)
+        if (!online) throw new Error('offline')
+        return { ok: true }
       },
+    },
+  })
+  const translate = ctx.locale.bind('dsh-macos-window-projection')
+  const roots = bundle.createRootManager()
+  try {
+    const view = await roots.mountSlotAsync(ctx.slots.require('plugins.bundle.config'), {
+      locale: ctx.locale,
+      ownerProps: { view: 'page' },
     })
-    const translate = ctx.locale.bind('dsh-macos-window-projection')
-    const settings = slots.get('plugins.bundle.config')![0]!.component as (p: Record<string, unknown>) => unknown
-    const render = () => settings({ view: 'page', t: translate })
-    const find = (tree: unknown, matches: (props: Record<string, unknown>) => boolean): Record<string, unknown> | undefined => {
-      if (Array.isArray(tree)) return tree.map(child => find(child, matches)).find(found => found !== undefined)
-      if (tree === null || typeof tree !== 'object') return undefined
-      const { type, props = {} } = tree as { type?: unknown; props?: Record<string, unknown> }
-      if (matches(props)) return props
-      const nested = [props.children, props.control]
-      if (typeof type === 'function') nested.push((type as (p: unknown) => unknown)(props))
-      return find(nested, matches)
-    }
     const settle = () => new Promise(resolve => setImmediate(resolve))
     const notice = translate('settingUndelivered')
 
-    assert.ok(collectText(render()).includes(translate('localOnly')))
-    assert.ok(!collectText(render()).includes(notice))
+    assert.ok((view.container.textContent ?? '').includes(translate('localOnly')))
+    assert.ok(!(view.container.textContent ?? '').includes(notice))
 
-    const toggle = find(render(), props => props.label === translate('settingAutoFocusLabel') && 'checked' in props)!
-    assert.equal(toggle.checked, true)
-    ;(toggle.onChange as (next: boolean) => void)(false)
-    await settle()
-    assert.ok(collectText(render()).includes(notice), 'a lost change is reported')
+    const toggle = view.container.querySelector<HTMLButtonElement>(
+      `[role="switch"][aria-label="${translate('settingAutoFocusLabel')}"]`,
+    )
+    assert.ok(toggle)
+    assert.equal(toggle.getAttribute('aria-checked'), 'true')
+    await roots.act(async () => {
+      toggle.click()
+      await settle()
+    })
+    assert.ok((view.container.textContent ?? '').includes(notice), 'a lost change is reported')
 
     online = true
-    const retry = find(render(), props => 'data-dsh-wp-retry' in props)!
-    ;(retry.onClick as () => void)()
-    await settle()
-    assert.ok(!collectText(render()).includes(notice), 'a delivered retry clears the report')
+    const retry = view.container.querySelector<HTMLButtonElement>('[data-dsh-wp-retry]')
+    assert.ok(retry)
+    await roots.act(async () => {
+      retry.click()
+      await settle()
+    })
+    assert.ok(!(view.container.textContent ?? '').includes(notice), 'a delivered retry clears the report')
     assert.deepEqual(sent.map(options => options.autoFocusOnHover), [false, false])
-
-    for (const effect of effects) effect.dispose()
-    runtimeStore.dispose()
   } finally {
-    if (prevDoc === undefined) delete (globalThis as unknown as { document?: unknown }).document
-    else (globalThis as unknown as { document?: unknown }).document = prevDoc
+    await roots.unmountAllAsync()
+    ctx.disposeSync()
+    ctx.assertClean([panelInfo])
+    runtimeStore.dispose()
   }
 })
