@@ -10,6 +10,12 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ConnectionFetchMethod } from '@deepseek-ai/dsh-client-connection'
 import {
+  composeAbortSignal,
+  createSseStreamResponse,
+  jsonResponse,
+  registerFetchRoute,
+} from '@miorin/dsh-http-bridge/host'
+import {
   isLocalDesktopRequest,
   parseConnectRequest,
   parseFocusRequest,
@@ -27,16 +33,6 @@ export const inject = ['connection']
 
 export interface HostConfig {
   readonly enabled?: boolean
-}
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      'content-type': 'application/json; charset=utf-8',
-      'cache-control': 'no-store',
-    },
-  })
 }
 
 function errorResponse(code: string, message: string, status: number): Response {
@@ -72,64 +68,25 @@ export function createRouteHandlers(bridge: HelperBridge) {
     },
 
     events(request: Request, lifetimeSignal: AbortSignal): Response {
-      const encoder = new TextEncoder()
-      const signal = AbortSignal.any([request.signal, lifetimeSignal])
-      let cleanup = () => {}
-
-      const stream = new ReadableStream<Uint8Array>({
-        start(controller) {
-          let closed = false
-          const send = (event: string, data: unknown) => {
-            if (closed) return
-            try {
-              controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`))
-            } catch {
-              cleanup()
-            }
+      const signal = composeAbortSignal(request.signal, lifetimeSignal)
+      return createSseStreamResponse(async (writer) => {
+        const unsubscribe = bridge.subscribe((snapshot: ProjectionSnapshot) => {
+          writer.sendJson(snapshot, { event: 'snapshot' })
+        })
+        try {
+          writer.sendJson(bridge.currentSnapshot(), { event: 'ready' })
+          void bridge.status().then((snapshot) => {
+            if (!writer.closed) writer.sendJson(snapshot, { event: 'snapshot' })
+          }).catch(() => {})
+          if (!writer.signal.aborted) {
+            await new Promise<void>((resolve) => {
+              writer.signal.addEventListener('abort', () => resolve(), { once: true })
+            })
           }
-
-          const unsubscribe = bridge.subscribe((snapshot: ProjectionSnapshot) => {
-            send('snapshot', snapshot)
-          })
-          const heartbeat = setInterval(() => {
-            if (closed) return
-            try {
-              controller.enqueue(encoder.encode(': ping\n\n'))
-            } catch {
-              cleanup()
-            }
-          }, 15000)
-
-          cleanup = () => {
-            if (closed) return
-            closed = true
-            clearInterval(heartbeat)
-            unsubscribe()
-            signal.removeEventListener('abort', cleanup)
-            try {
-              controller.close()
-            } catch {
-              // Already closed.
-            }
-          }
-
-          signal.addEventListener('abort', cleanup, { once: true })
-          send('ready', bridge.currentSnapshot())
-          void bridge.status().then((snapshot) => send('snapshot', snapshot)).catch(() => {})
-        },
-        cancel() {
-          cleanup()
-        },
-      })
-
-      return new Response(stream, {
-        status: 200,
-        headers: {
-          'content-type': 'text/event-stream; charset=utf-8',
-          'cache-control': 'no-cache, no-transform',
-          connection: 'keep-alive',
-        },
-      })
+        } finally {
+          unsubscribe()
+        }
+      }, { signal, keepaliveMs: 15_000, keepaliveComment: 'ping' })
     },
 
     async resolveApp(request: Request): Promise<Response> {
@@ -262,9 +219,9 @@ export function apply(ctx: Context, config?: HostConfig, deps: HostRouteDependen
   }, 'dsh-macos-window-projection: bridge lifetime')
 
   const handlers = createRouteHandlers(bridge)
-  const routes: readonly { path: string; method: ConnectionFetchMethod; handle: (req: Request) => Response | Promise<Response> }[] = [
+  const routes: readonly { path: string; method: ConnectionFetchMethod; handle: (req: Request, signal: AbortSignal) => Response | Promise<Response> }[] = [
     { path: '/api/window-projection.status', method: 'GET', handle: () => handlers.status() },
-    { path: '/api/window-projection.events', method: 'GET', handle: (req) => handlers.events(req, lifetime.signal) },
+    { path: '/api/window-projection.events', method: 'GET', handle: (req, signal) => handlers.events(req, signal) },
     { path: '/api/window-projection.resolve-app', method: 'POST', handle: (req) => handlers.resolveApp(req) },
     { path: '/api/window-projection.connect', method: 'POST', handle: (req) => handlers.connect(req) },
     { path: '/api/window-projection.rect', method: 'POST', handle: (req) => handlers.rect(req) },
@@ -277,23 +234,22 @@ export function apply(ctx: Context, config?: HostConfig, deps: HostRouteDependen
   ]
 
   for (const route of routes) {
-    ctx.effect(
-      () => ctx.connection.fetch.register({
-        path: route.path,
-        methods: [route.method],
-        requestBody: 'buffered',
-        fetch: async (request: Request): Promise<Response> => {
-          if (!isLocalDesktopRequest(request)) {
-            return errorResponse(
-              'local-desktop-only',
-              'Desktop window projection is restricted to the local macOS application.',
-              403,
-            )
-          }
-          return await route.handle(request)
-        },
-      }),
-      `dsh-macos-window-projection: ${route.path}`,
-    )
+    registerFetchRoute(ctx, {
+      path: route.path,
+      methods: [route.method],
+      requestBody: 'buffered',
+      description: `dsh-macos-window-projection: ${route.path}`,
+      signal: lifetime.signal,
+      handle: async (request, { signal }) => {
+        if (!isLocalDesktopRequest(request)) {
+          return errorResponse(
+            'local-desktop-only',
+            'Desktop window projection is restricted to the local macOS application.',
+            403,
+          )
+        }
+        return await route.handle(request, signal)
+      },
+    })
   }
 }

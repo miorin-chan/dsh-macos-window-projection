@@ -2,6 +2,7 @@
  * Browser HTTP/SSE client for `/api/window-projection.*` Host routes.
  */
 
+import { fetchBridge, subscribeSse } from '@miorin/dsh-http-bridge/client'
 import type {
   ConnectRequest,
   FocusRequest,
@@ -67,24 +68,19 @@ export function createWindowProjectionApi(base = ''): WindowProjectionApi {
   }
 
   async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
-    const response = await fetch(`${base}${path}`, {
+    const response = await fetchBridge(`${base}${path}`, {
       method: 'GET',
-      credentials: 'same-origin',
-      cache: 'no-store',
       signal,
     })
     return decode<T>(response)
   }
 
   async function post<T>(path: string, body: Record<string, unknown>, options?: { keepalive?: boolean; signal?: AbortSignal }): Promise<T> {
-    const response = await fetch(`${base}${path}`, {
+    const response = await fetchBridge(`${base}${path}`, {
       method: 'POST',
-      credentials: 'same-origin',
-      cache: 'no-store',
       keepalive: options?.keepalive,
       signal: options?.signal,
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
+      json: body,
     })
     return decode<T>(response)
   }
@@ -130,23 +126,19 @@ export function createWindowProjectionApi(base = ''): WindowProjectionApi {
       return post('/api/window-projection.sync-apps', { ...input })
     },
     subscribe(onSnapshot) {
-      if (typeof EventSource !== 'function') return () => {}
-      const source = new EventSource(`${base}/api/window-projection.events`)
-      const handleMessage = (event: Event) => {
-        const raw = (event as MessageEvent<string>).data
-        try {
-          const snapshot = JSON.parse(raw) as ProjectionSnapshot
-          if (isRecord(snapshot)) onSnapshot(snapshot)
-        } catch {
-          // Ignore malformed SSE packets.
-        }
-      }
-      source.addEventListener('ready', handleMessage)
-      source.addEventListener('snapshot', handleMessage)
+      const subscription = subscribeSse(`${base}/api/window-projection.events`, {
+        onEvent(event) {
+          if (event.event !== 'ready' && event.event !== 'snapshot') return
+          try {
+            const snapshot = JSON.parse(event.data) as ProjectionSnapshot
+            if (isRecord(snapshot)) onSnapshot(snapshot)
+          } catch {
+            // Ignore malformed SSE packets.
+          }
+        },
+      })
       return () => {
-        source.removeEventListener('ready', handleMessage)
-        source.removeEventListener('snapshot', handleMessage)
-        source.close()
+        subscription.close()
       }
     },
   }
