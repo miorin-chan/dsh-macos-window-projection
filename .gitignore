@@ -1,6 +1,7 @@
 /node_modules/
 /index.js
 /client.js
+/client.js.map
 /lib/
 /native/bin/
 /scripts/build.mjs
