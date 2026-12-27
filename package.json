@@ -41,7 +41,7 @@
     "CHANGELOG.md"
   ],
   "engines": {
-    "dsh": ">=0.4.0-alpha.1 <0.4.1-0",
+    "dsh": ">=0.4.0-rc.1 <0.4.1-0",
     "node": ">=24"
   },
   "dsh": {
@@ -71,15 +71,15 @@
     "check": "npm run build:tools && node scripts/build.mjs --check && node scripts/build-native.mjs --check && npm run test:unit && npm run typecheck && node scripts/sync-types.mjs --check"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.2.2-alpha.3",
-    "@deepseek-ai/dsh-client-connection": "0.4.0-alpha.1",
-    "@deepseek-ai/dsh-client-locale": "0.4.0-alpha.1",
-    "@deepseek-ai/dsh-client-ui-layout": "0.4.0-alpha.1",
-    "@deepseek-ai/dsh-client-ui-plugin-manager": "0.4.0-alpha.1",
-    "@deepseek-ai/dsh-client-ui-primitives": "0.4.0-alpha.1",
-    "@deepseek-ai/dsh-client-ui-renderer": "0.4.0-alpha.1",
-    "@deepseek-ai/dsh-client-ui-sidebar": "0.4.0-alpha.1",
-    "@deepseek-ai/dsh-client-ui-slots": "0.4.0-alpha.1",
+    "@deepseek-ai/cordis": "4.3.0",
+    "@deepseek-ai/dsh-client-connection": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-client-locale": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-layout": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-plugin-manager": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-primitives": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-renderer": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-sidebar": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-slots": "0.4.0-rc.1",
     "@miorin/dsh-client-preferences": "0.1.0",
     "@miorin/dsh-http-bridge": "0.1.0",
     "@miorin/dsh-plugin-knobs-ui": "0.1.3",
