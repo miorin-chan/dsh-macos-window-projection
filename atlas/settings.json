@@ -1,12 +1,12 @@
 {
   "version": 1,
   "owner": "@miorin/dsh-macos-window-projection",
+  "flags": { "platforms": ["macos"] },
   "items": [
     {
       "id": "detail",
       "control": "detail",
       "group": "@miorin/dsh-atlas-profile#misc",
-      "platform": "macos",
       "title": {
         "de": "Externe macOS-App öffnen",
         "en": "Open macOS external apps",
