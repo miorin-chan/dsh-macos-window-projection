@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2 — 2026-12-28
+
+- Keep the **Release** button styles from affecting other buttons.
+- Mark the entire plugin as macOS-only in Atlas.
+
 ## 0.1.1 — 2026-12-26
 
 - Support the DSH 0.4.0 release line.

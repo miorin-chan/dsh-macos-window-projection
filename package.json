@@ -1,6 +1,6 @@
 {
   "name": "@miorin/dsh-macos-window-projection",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "license": "MIT",
   "description": "Configure macOS apps by Spotlight name in plugin details, then open and operate their windows inside DeepSeek Harness.",
   "icon": "./icon.svg",
