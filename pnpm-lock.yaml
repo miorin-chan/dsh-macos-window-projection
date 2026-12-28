@@ -35,6 +35,9 @@ importers:
       '@deepseek-ai/dsh-client-ui-slots':
         specifier: 0.4.0-rc.1
         version: 0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)
+      '@miorin/dsh-client-micro-ui':
+        specifier: link:../../packages/dsh-client-micro-ui
+        version: link:../../packages/dsh-client-micro-ui
       '@miorin/dsh-client-preferences':
         specifier: 0.1.0
         version: 0.1.0

@@ -15,6 +15,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { mountPluginStyle } from '@miorin/dsh-client-micro-ui/style'
 import { resolveLocalStorage, watchStorageKeys } from '@miorin/dsh-client-preferences/storage'
 import { isExternalAppPanelId, panelIdForBundleId, type ConfiguredApp } from '../lib/protocol.js'
 import { createWindowProjectionApi, type WindowProjectionApi } from './api.js'
@@ -181,17 +182,12 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
   ctx.effect(() => () => {
     runtimeStore.dispose()
   }, `${NS}: runtime store`)
-  if (typeof document !== 'undefined' && document.head) {
-    ctx.effect(() => {
-      const style = document.createElement('style')
-      style.dataset.dshWpSidebarStyles = 'true'
-      style.textContent = SIDEBAR_RELEASE_STYLES
-      document.head.appendChild(style)
-      return () => {
-        style.remove()
-      }
-    }, `${NS}: sidebar styles`)
-  }
+  ctx.effect(
+    () => mountPluginStyle('dsh-macos-window-projection', SIDEBAR_RELEASE_STYLES, {
+      attributes: { 'data-dsh-wp-sidebar-styles': 'true' },
+    }),
+    `${NS}: sidebar styles`,
+  )
   const t = ctx.locale.bind(NS)
 
   ctx.effect(
