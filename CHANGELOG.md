@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3 — 2026-12-29
+
+- Expose switch control in atlas settings.
+- Reuse portal and style helpers from dsh-client-micro-ui.
+- Drop per-repo corner-shape test covered by check-client.
+
 ## 0.1.2 — 2026-12-28
 
 - Keep the **Release** button styles from affecting other buttons.

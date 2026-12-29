@@ -7,3 +7,4 @@ minimumReleaseAgeExclude:
   - '@miorin/dsh-http-bridge@0.1.0'
   - '@miorin/dsh-plugin-test-kit@0.1.1'
   - '@miorin/dsh-plugin-knobs-ui@0.1.0 || 0.1.2 || 0.1.3'
+  - '@miorin/dsh-client-micro-ui@0.1.2'
