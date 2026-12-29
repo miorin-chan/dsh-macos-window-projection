@@ -1,12 +1,31 @@
 {
   "version": 1,
   "owner": "@miorin/dsh-macos-window-projection",
-  "flags": { "platforms": ["macos"] },
+  "flags": {
+    "platforms": [
+      "macos"
+    ]
+  },
   "items": [
     {
-      "id": "detail",
-      "control": "detail",
-      "group": "@miorin/dsh-atlas-profile#misc",
+      "id": "enabled",
+      "control": "switch",
+      "group": "@miorin/dsh-atlas-profile#workspace",
+      "surface": [
+        "right"
+      ],
+      "keywords": {
+        "en": [
+          "window",
+          "external app",
+          "projection"
+        ],
+        "zh": [
+          "外部窗口",
+          "投影",
+          "桌面应用"
+        ]
+      },
       "title": {
         "de": "Externe macOS-App öffnen",
         "en": "Open macOS external apps",
@@ -16,7 +35,41 @@
         "pt": "Abrir apps externos do macOS",
         "ru": "Внешние приложения macOS",
         "zh": "打开 macOS 外部应用"
-      }
+      },
+      "options": [
+        {
+          "id": "on",
+          "label": {
+            "de": "Ein",
+            "en": "On",
+            "es": "Activado",
+            "fr": "Activé",
+            "ja": "オン",
+            "pt": "Ativado",
+            "ru": "Вкл.",
+            "zh": "开启"
+          },
+          "target": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "off",
+          "label": {
+            "de": "Aus",
+            "en": "Off",
+            "es": "Desactivado",
+            "fr": "Désactivé",
+            "ja": "オフ",
+            "pt": "Desativado",
+            "ru": "Выкл.",
+            "zh": "关闭"
+          },
+          "target": {
+            "enabled": false
+          }
+        }
+      ]
     }
   ]
 }
