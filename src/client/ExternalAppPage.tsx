@@ -244,6 +244,7 @@ export function ExternalAppPage({
   const snapshot = useMemo(() => {
     if (sharedSnapshot === null) return null
     if (!sharedSnapshot.supported) return sharedSnapshot
+    if (sharedSnapshot.state === 'liveAttached' && !sharedSnapshot.session) return null
     if (sharedSnapshot.session !== null && sharedSnapshot.session.sessionId !== sessionId) {
       return null
     }
@@ -253,7 +254,7 @@ export function ExternalAppPage({
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const lastRectRef = useRef<SlotRect | null>(null)
   const connectedOnceRef = useRef(false)
-  const connectingRef = useRef(false)
+  const requestRef = useRef<{ kind: 'status' | 'connect'; controller: AbortController } | null>(null)
   const detachedByUserRef = useRef(false)
   const lastHostActiveAtRef = useRef(0)
   const prevStateRef = useRef<ProjectionSnapshot['state'] | undefined>(undefined)
@@ -282,14 +283,25 @@ export function ExternalAppPage({
     runtimeStore.publish(next)
   }, [runtimeStore])
 
+  const handleConnectionError = useCallback((error: unknown) => {
+    if (error instanceof ProjectionApiError && error.status === 403) {
+      setDesktopAllowedState(false)
+    } else {
+      setLocalError(error instanceof Error ? error.message : String(error))
+    }
+  }, [])
+
   const connectTarget = useCallback(async (autoFocus = true, options: { manual?: boolean } = {}) => {
     const manual = options.manual === true
     if (manual) detachedByUserRef.current = false
-    if (connectingRef.current || (!manual && detachedByUserRef.current)) return
+    if (requestRef.current?.kind === 'connect' || (!manual && detachedByUserRef.current)) return
     if (!isDarwinDesktop() || readFullscreenAttr()) return
     const rect = measureRect(viewportRef.current)
     if (!rect) return
-    connectingRef.current = true
+    // A resize can start connecting before the initial status request settles.
+    requestRef.current?.controller.abort()
+    const controller = new AbortController()
+    requestRef.current = { kind: 'connect', controller }
     setBusy(true)
     setLocalError(null)
     try {
@@ -308,20 +320,19 @@ export function ExternalAppPage({
         previewEnabled: preferences.getSnapshot().previewEnabled,
         windowDragMode: preferences.getSnapshot().windowDragMode,
         returnToPreviousPanel: preferences.getSnapshot().returnToPreviousPanel,
-      })
+      }, controller.signal)
+      if (controller.signal.aborted) return
       connectedOnceRef.current = true
       applyOwnSnapshot(next)
     } catch (error) {
-      if (error instanceof ProjectionApiError && error.status === 403) {
-        setDesktopAllowedState(false)
-      } else {
-        setLocalError(error instanceof Error ? error.message : String(error))
-      }
+      if (!controller.signal.aborted) handleConnectionError(error)
     } finally {
-      connectingRef.current = false
-      setBusy(false)
+      if (!controller.signal.aborted) {
+        requestRef.current = null
+        setBusy(false)
+      }
     }
-  }, [api, app.appPath, app.bundleId, applyOwnSnapshot, preferences, sessionId])
+  }, [api, app.appPath, app.bundleId, applyOwnSnapshot, handleConnectionError, preferences, sessionId])
 
   const syncRect = useCallback(async (force = false) => {
     if (!connectedOnceRef.current || readFullscreenAttr()) return
@@ -383,7 +394,10 @@ export function ExternalAppPage({
     runtimeStore.ensureSubscribed(api)
 
     const controller = new AbortController()
+    requestRef.current = { kind: 'status', controller }
     void api.status(controller.signal).then((initial) => {
+      if (controller.signal.aborted) return
+      requestRef.current = null
       if (!initial.supported) {
         applyOwnSnapshot(initial)
         return
@@ -394,9 +408,9 @@ export function ExternalAppPage({
         applyOwnSnapshot(initial)
       }
     }).catch((error) => {
-      if (error instanceof ProjectionApiError && error.status === 403) {
-        setDesktopAllowedState(false)
-      }
+      if (controller.signal.aborted) return
+      requestRef.current = null
+      handleConnectionError(error)
     })
 
     const onPageHide = () => {
@@ -406,14 +420,15 @@ export function ExternalAppPage({
     window.addEventListener('beforeunload', onPageHide)
 
     return () => {
-      controller.abort()
+      requestRef.current?.controller.abort()
+      requestRef.current = null
       window.removeEventListener('pagehide', onPageHide)
       window.removeEventListener('beforeunload', onPageHide)
       connectedOnceRef.current = false
       detachedByUserRef.current = false
       void api.suspend({ keepalive: true, sessionId })
     }
-  }, [api, applyOwnSnapshot, connectTarget, desktopAllowed, runtimeStore, sessionId])
+  }, [api, applyOwnSnapshot, connectTarget, desktopAllowed, handleConnectionError, runtimeStore, sessionId])
 
   useEffect(() => {
     if (!desktopAllowed) return
@@ -469,11 +484,14 @@ export function ExternalAppPage({
   }, [api, applyOwnSnapshot, connectTarget, desktopAllowed, snapshot?.state])
 
   const state = snapshot?.state
+  const waiting = state === undefined || state === 'idle' || state === 'attaching'
+  const connectionFailed = waiting && localError !== null
   const canInteractViewport = desktopAllowed && !fullscreen && state === 'hostActive'
   const showMinSize = snapshot?.minSize && lastRectRef.current
     && (snapshot.minSize.minWidth > lastRectRef.current.width + 2 || snapshot.minSize.minHeight > lastRectRef.current.height + 2)
 
   useEffect(() => {
+    if (state === 'liveAttached') setLocalError(null)
     if (state === 'hostActive' && prevStateRef.current !== 'hostActive') {
       lastHostActiveAtRef.current = Date.now()
     }
@@ -600,9 +618,11 @@ export function ExternalAppPage({
               </button>
             </div>
           </div>
-        ) : state === 'detached' || state === 'error' ? (
+        ) : state === 'detached' || state === 'error' || connectionFailed ? (
           <div className="dsh-wp-card">
-            <p className="dsh-wp-card-title">{t('hintDetachedTitleApp', { name: appName })}</p>
+            <p className="dsh-wp-card-title">
+              {connectionFailed ? t('statusError') : t('hintDetachedTitleApp', { name: appName })}
+            </p>
             <p className="dsh-wp-card-desc">{localError ?? snapshot?.lastError?.message ?? t('hintDetachedDescApp', { name: appName })}</p>
             <div className="dsh-wp-card-actions">
               <button
@@ -683,7 +703,9 @@ export function ExternalAppPage({
         ) : (
           <div className="dsh-wp-card">
             <p className="dsh-wp-card-title">{appName}</p>
-            <p className="dsh-wp-card-desc">{t('hintLiveApp', { name: appName })}</p>
+            <p className="dsh-wp-card-desc" role="status">
+              {state === 'liveAttached' ? t('hintLiveApp', { name: appName }) : t('statusAttaching')}
+            </p>
             {localError && <span className="dsh-wp-subtle-note">{localError}</span>}
           </div>
         )}

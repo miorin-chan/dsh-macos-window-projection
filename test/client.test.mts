@@ -1296,6 +1296,135 @@ function idleDarwinSnapshot(managedSessionIds: readonly string[] = []) {
   }
 }
 
+function projectionPanel(t: import('node:test').TestContext, api: {
+  status(): Promise<unknown>
+  connect(input: { sessionId: string }): Promise<unknown>
+}) {
+  const dom = installDomEnvironment({ fromUrl: import.meta.url })
+  dom.document.documentElement.dataset.platform = 'darwin'
+  dom.window.HTMLElement.prototype.getBoundingClientRect = () => new dom.window.DOMRect(0, 0, 800, 600)
+  const storage = createMemoryStorage()
+  const apps = plugin.__test.createAppStore(storage)
+  apps.add(FINDER_APP)
+  apps.add({
+    id: 'com.apple.calculator', query: 'Calculator', displayName: 'Calculator',
+    bundleId: 'com.apple.calculator', appPath: '/System/Applications/Calculator.app',
+  })
+  const { ctx, panelInfo } = fakeContext('zh')
+  const runtimeStore = plugin.__test.createProjectionRuntimeStore()
+  const roots = bundle.createRootManager()
+  t.after(async () => {
+    await roots.unmountAllAsync()
+    ctx.disposeSync()
+    dom.restore()
+    ctx.assertClean([panelInfo])
+  })
+  plugin.apply(ctx, {
+    storage, runtimeStore,
+    api: { ...api, subscribe: () => () => {}, suspend: async () => {}, detach: async () => {} },
+  })
+  return {
+    roots, runtimeStore,
+    translate: ctx.locale.bind('dsh-macos-window-projection'),
+    mount: (bundleId = FINDER_APP.bundleId) => {
+      const entry = ctx.slots.entries('main').find(item => item.options.key === `external-app:${bundleId}`)
+      assert.ok(entry)
+      return roots.mountSlotAsync(entry, { locale: ctx.locale })
+    },
+  }
+}
+
+function liveWindow(bundleId = FINDER_APP.bundleId) {
+  return {
+    ...idleDarwinSnapshot(), state: 'liveAttached',
+    session: { sessionId: `external-app:${bundleId}`, bundleId },
+  }
+}
+
+test('projection waits for a live window belonging to the selected app', async (t) => {
+  const status = Promise.withResolvers<unknown>()
+  const connect = Promise.withResolvers<unknown>()
+  const { mount, roots, runtimeStore, translate } = projectionPanel(t, {
+    status: () => status.promise, connect: () => connect.promise,
+  })
+  const { container } = await mount()
+  const hint = () => container.querySelector('.dsh-wp-card-desc')?.textContent
+  const waiting = translate('statusAttaching')
+  assert.equal(hint(), waiting, 'no snapshot')
+  await roots.act(async () => status.resolve(idleDarwinSnapshot()))
+  for (const snapshot of [
+    idleDarwinSnapshot(),
+    liveWindow('com.apple.calculator'),
+    { ...liveWindow(), session: null },
+    { ...liveWindow(), state: 'attaching' },
+  ]) {
+    await roots.act(async () => runtimeStore.publish(snapshot))
+    assert.equal(hint(), waiting, `${snapshot.state} for ${snapshot.session?.bundleId}`)
+  }
+  await roots.act(async () => connect.resolve(liveWindow()))
+  assert.equal(hint(), translate('hintLiveApp', { name: 'Finder' }))
+})
+
+test('projection offers a retry after status and connection failures, then clears the error', async (t) => {
+  const retry = Promise.withResolvers<unknown>()
+  let attempts = 0
+  const { mount, roots, translate } = projectionPanel(t, {
+    status: async () => { throw new Error('status unavailable') },
+    connect: async () => {
+      if (++attempts === 1) throw new Error('connection unavailable')
+      return retry.promise
+    },
+  })
+  const { container } = await mount()
+  for (const error of ['status unavailable', 'connection unavailable']) {
+    assert.ok(container.textContent.includes(error))
+    assert.ok(container.textContent.includes(translate('statusError')))
+    const button = container.querySelector('button')
+    assert.ok(button)
+    assert.equal(button.textContent, translate('actionReconnectApp', { name: 'Finder' }))
+    await roots.act(async () => button.click())
+  }
+  assert.ok(container.textContent.includes(translate('statusAttaching')))
+  await roots.act(async () => retry.resolve(liveWindow()))
+  assert.ok(container.textContent.includes(translate('hintLiveApp', { name: 'Finder' })))
+  assert.ok(!container.textContent.includes('unavailable'))
+})
+
+test('projection clears a failed connection when the live snapshot arrives by subscription', async (t) => {
+  const { mount, roots, runtimeStore, translate } = projectionPanel(t, {
+    status: async () => idleDarwinSnapshot(),
+    connect: async () => { throw new Error('response lost') },
+  })
+  const { container } = await mount()
+  assert.ok(container.textContent.includes('response lost'))
+  await roots.act(async () => runtimeStore.publish(liveWindow()))
+  assert.ok(container.textContent.includes(translate('hintLiveApp', { name: 'Finder' })))
+  assert.ok(!container.textContent.includes('response lost'))
+})
+
+test('projection ignores stale requests after switching apps or connecting on resize', async (t) => {
+  const first = Promise.withResolvers<unknown>()
+  const secondStatus = Promise.withResolvers<unknown>()
+  const calculator = 'com.apple.calculator'
+  let initial = true
+  const { mount, roots, runtimeStore, translate } = projectionPanel(t, {
+    status: async () => initial ? idleDarwinSnapshot() : secondStatus.promise,
+    connect: async ({ sessionId }) => sessionId === `external-app:${calculator}` ? liveWindow(calculator) : first.promise,
+  })
+  await mount()
+  initial = false
+  await roots.unmountAllAsync()
+  const { container } = await mount(calculator)
+  await roots.act(async () => { window.dispatchEvent(new Event('resize')) })
+  const live = translate('hintLiveApp', { name: 'Calculator' })
+  assert.ok(container.textContent.includes(live))
+  await roots.act(async () => secondStatus.reject(new Error('stale status')))
+  assert.ok(!container.textContent.includes('stale status'))
+  await roots.act(async () => first.resolve(liveWindow()))
+  assert.deepEqual(runtimeStore.getSnapshot(), liveWindow(calculator))
+  assert.ok(container.textContent.includes(live))
+})
+
 test('skips projection requests and unusable settings in macOS web browsers and non-darwin desktops while keeping saved apps removable', async () => {
   const environments: readonly { readonly label: string; readonly platform?: string }[] = [
     { label: 'macOS web browser (no data-platform)' },
