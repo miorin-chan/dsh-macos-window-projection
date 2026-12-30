@@ -264,7 +264,8 @@ export function ExternalAppPage({
   const [fullscreen, setFullscreen] = useState<boolean>(readFullscreenAttr)
   const [desktopAllowedState, setDesktopAllowedState] = useState<boolean>(isDarwinDesktop)
   const [busy, setBusy] = useState(false)
-  const [localError, setLocalError] = useState<string | null>(null)
+  const [connectionError, setConnectionError] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
 
   const desktopAllowed = desktopAllowedState && (snapshot?.supported ?? true)
 
@@ -287,7 +288,7 @@ export function ExternalAppPage({
     if (error instanceof ProjectionApiError && error.status === 403) {
       setDesktopAllowedState(false)
     } else {
-      setLocalError(error instanceof Error ? error.message : String(error))
+      setConnectionError(error instanceof Error ? error.message : String(error))
     }
   }, [])
 
@@ -303,7 +304,8 @@ export function ExternalAppPage({
     const controller = new AbortController()
     requestRef.current = { kind: 'connect', controller }
     setBusy(true)
-    setLocalError(null)
+    setConnectionError(null)
+    setActionError(null)
     try {
       lastRectRef.current = rect
       const zoomFactor = typeof window !== 'undefined' ? (window.visualViewport?.scale ?? 1) : 1
@@ -356,7 +358,7 @@ export function ExternalAppPage({
       const next = await api.focus({ sessionId, force })
       applyOwnSnapshot(next)
     } catch (error) {
-      setLocalError(error instanceof Error ? error.message : String(error))
+      setActionError(error instanceof Error ? error.message : String(error))
     }
   }, [api, applyOwnSnapshot, desktopAllowed, fullscreen, sessionId, syncRect])
 
@@ -367,7 +369,7 @@ export function ExternalAppPage({
       connectedOnceRef.current = false
       applyOwnSnapshot(next)
     } catch (error) {
-      setLocalError(error instanceof Error ? error.message : String(error))
+      setActionError(error instanceof Error ? error.message : String(error))
     }
   }, [api, applyOwnSnapshot, sessionId])
 
@@ -376,7 +378,7 @@ export function ExternalAppPage({
       const next = await api.requestPermissions(kind)
       applyOwnSnapshot(next)
     } catch (error) {
-      setLocalError(error instanceof Error ? error.message : String(error))
+      setActionError(error instanceof Error ? error.message : String(error))
     }
   }, [api, applyOwnSnapshot])
 
@@ -485,13 +487,17 @@ export function ExternalAppPage({
 
   const state = snapshot?.state
   const waiting = state === undefined || state === 'idle' || state === 'attaching'
-  const connectionFailed = waiting && localError !== null
+  const connectionFailed = waiting && connectionError !== null
   const canInteractViewport = desktopAllowed && !fullscreen && state === 'hostActive'
   const showMinSize = snapshot?.minSize && lastRectRef.current
     && (snapshot.minSize.minWidth > lastRectRef.current.width + 2 || snapshot.minSize.minHeight > lastRectRef.current.height + 2)
 
   useEffect(() => {
-    if (state === 'liveAttached') setLocalError(null)
+    // A live event can arrive before or after the HTTP failure. Keep action errors independent.
+    if (state === 'liveAttached' && connectionError !== null) setConnectionError(null)
+  }, [connectionError, state])
+
+  useEffect(() => {
     if (state === 'hostActive' && prevStateRef.current !== 'hostActive') {
       lastHostActiveAtRef.current = Date.now()
     }
@@ -623,7 +629,9 @@ export function ExternalAppPage({
             <p className="dsh-wp-card-title">
               {connectionFailed ? t('statusError') : t('hintDetachedTitleApp', { name: appName })}
             </p>
-            <p className="dsh-wp-card-desc">{localError ?? snapshot?.lastError?.message ?? t('hintDetachedDescApp', { name: appName })}</p>
+            <p className="dsh-wp-card-desc" role={connectionError !== null || state === 'error' ? 'alert' : undefined}>
+              {connectionError ?? actionError ?? snapshot?.lastError?.message ?? t('hintDetachedDescApp', { name: appName })}
+            </p>
             <div className="dsh-wp-card-actions">
               <button
                 type="button"
@@ -706,7 +714,7 @@ export function ExternalAppPage({
             <p className="dsh-wp-card-desc" role="status">
               {state === 'liveAttached' ? t('hintLiveApp', { name: appName }) : t('statusAttaching')}
             </p>
-            {localError && <span className="dsh-wp-subtle-note">{localError}</span>}
+            {actionError && <span className="dsh-wp-subtle-note">{actionError}</span>}
           </div>
         )}
         {showMinSize && snapshot?.minSize && (

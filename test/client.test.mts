@@ -1299,6 +1299,7 @@ function idleDarwinSnapshot(managedSessionIds: readonly string[] = []) {
 function projectionPanel(t: import('node:test').TestContext, api: {
   status(): Promise<unknown>
   connect(input: { sessionId: string }): Promise<unknown>
+  detach?(): Promise<unknown>
 }) {
   const dom = installDomEnvironment({ fromUrl: import.meta.url })
   dom.document.documentElement.dataset.platform = 'darwin'
@@ -1321,7 +1322,7 @@ function projectionPanel(t: import('node:test').TestContext, api: {
   })
   plugin.apply(ctx, {
     storage, runtimeStore,
-    api: { ...api, subscribe: () => () => {}, suspend: async () => {}, detach: async () => {} },
+    api: { subscribe: () => () => {}, suspend: async () => {}, detach: async () => {}, ...api },
   })
   return {
     roots, runtimeStore,
@@ -1377,7 +1378,7 @@ test('projection offers a retry after status and connection failures, then clear
   })
   const { container } = await mount()
   for (const error of ['status unavailable', 'connection unavailable']) {
-    assert.ok(container.textContent.includes(error))
+    assert.equal(container.querySelector('[role="alert"]')?.textContent, error)
     assert.ok(container.textContent.includes(translate('statusError')))
     const button = container.querySelector('button')
     assert.ok(button)
@@ -1401,6 +1402,24 @@ test('projection clears a failed connection when the live snapshot arrives by su
   assert.ok(container.textContent.includes(translate('hintLiveApp', { name: 'Finder' })))
   assert.ok(!container.textContent.includes('response lost'))
 })
+
+for (const pending of ['status', 'connect']) {
+  test(`projection ignores a late ${pending} failure after going live but keeps action errors`, async (t) => {
+    const response = Promise.withResolvers<unknown>()
+    const { mount, roots, runtimeStore, translate } = projectionPanel(t, {
+      status: async () => pending === 'status' ? response.promise : idleDarwinSnapshot(),
+      connect: () => response.promise,
+      detach: async () => { throw new Error('release failed') },
+    })
+    const { container } = await mount()
+    await roots.act(async () => runtimeStore.publish(liveWindow()))
+    await roots.act(async () => runtimeStore.getActiveActions()!.popOut())
+    await roots.act(async () => response.reject(new Error('stale response')))
+    assert.ok(container.textContent.includes(translate('hintLiveApp', { name: 'Finder' })))
+    assert.ok(!container.textContent.includes('stale response'))
+    assert.ok(container.textContent.includes('release failed'))
+  })
+}
 
 test('projection ignores stale requests after switching apps or connecting on resize', async (t) => {
   const first = Promise.withResolvers<unknown>()
