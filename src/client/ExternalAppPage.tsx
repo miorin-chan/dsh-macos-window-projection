@@ -589,10 +589,12 @@ export function ExternalAppPage({
         onPointerDown={cancelHoverReturn}
         onClick={canInteractViewport ? () => { void handleFocus(true) } : undefined}
         onKeyDown={canInteractViewport ? (event) => {
-          if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault()
-            void handleFocus(true)
-          }
+          if (event.target !== event.currentTarget || event.defaultPrevented || event.repeat) return
+          if (event.key !== 'Enter' && event.key !== ' ') return
+          if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+          if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+          event.preventDefault()
+          void handleFocus(true)
         } : undefined}
       >
         {!desktopAllowed ? (

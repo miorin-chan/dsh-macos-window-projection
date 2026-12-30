@@ -1299,12 +1299,15 @@ function idleDarwinSnapshot(managedSessionIds: readonly string[] = []) {
 function projectionPanel(t: import('node:test').TestContext, api: {
   status(): Promise<unknown>
   connect(input: { sessionId: string }): Promise<unknown>
+  focus?(): Promise<unknown>
+  requestPermissions?(kind: string): Promise<unknown>
   detach?(): Promise<unknown>
-}) {
+}, preferences?: { previewEnabled: boolean }) {
   const dom = installDomEnvironment({ fromUrl: import.meta.url })
   dom.document.documentElement.dataset.platform = 'darwin'
   dom.window.HTMLElement.prototype.getBoundingClientRect = () => new dom.window.DOMRect(0, 0, 800, 600)
   const storage = createMemoryStorage()
+  if (preferences) storage.setItem(plugin.__test.PREFERENCES_STORAGE_KEY, JSON.stringify(preferences))
   const apps = plugin.__test.createAppStore(storage)
   apps.add(FINDER_APP)
   apps.add({
@@ -1342,6 +1345,73 @@ function liveWindow(bundleId = FINDER_APP.bundleId) {
   }
 }
 
+function activateButton(button: HTMLButtonElement, key: 'Enter' | ' ') {
+  button.focus()
+  const down = new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+  assert.ok(button.dispatchEvent(down), `${button.textContent} should keep its native ${JSON.stringify(key)} action`)
+  // jsdom does not synthesize the native button click from keyboard events.
+  if (key === 'Enter') button.click()
+  button.dispatchEvent(new window.KeyboardEvent('keyup', { key, bubbles: true }))
+  if (key === ' ') button.click()
+}
+
+test('projection leaves keyboard activation of nested buttons to the browser', async (t) => {
+  const active = { ...liveWindow(), state: 'hostActive' }
+  const calls: string[] = []
+  const { mount, roots, translate } = projectionPanel(t, {
+    status: async () => idleDarwinSnapshot(),
+    connect: async () => active,
+    focus: async () => { calls.push('focus'); return active },
+    requestPermissions: async (kind) => { calls.push(kind); return active },
+  }, { previewEnabled: true })
+  const { container } = await mount()
+  for (const key of ['Enter', ' '] as const) {
+    for (const [label, action] of [
+      [translate('actionGrantScreen'), 'screenRecording'],
+      [translate('actionFocusApp', { name: 'Finder' }), 'focus'],
+    ]) {
+      const button = [...container.querySelectorAll('button')].find(el => el.textContent === label)
+      assert.ok(button)
+      await roots.act(async () => activateButton(button, key))
+      assert.deepEqual(calls.splice(0), [action])
+    }
+  }
+})
+
+test('projection takes only fresh unmodified activation keys on the viewport itself', async (t) => {
+  const active = { ...liveWindow(), state: 'hostActive' }
+  let focuses = 0
+  const { mount, roots } = projectionPanel(t, {
+    status: async () => idleDarwinSnapshot(),
+    connect: async () => active,
+    focus: async () => { focuses++; return active },
+  })
+  const { container } = await mount()
+  const viewport = container.querySelector<HTMLElement>('.dsh-wp-viewport[role="button"]')
+  assert.ok(viewport)
+  assert.equal(viewport.tabIndex, 0)
+  viewport.focus()
+  for (const key of ['Enter', ' ']) {
+    for (const init of [
+      { altKey: true }, { ctrlKey: true }, { metaKey: true }, { shiftKey: true },
+      { isComposing: true }, { keyCode: 229 }, { repeat: true }, { key: 'Escape' },
+    ]) {
+      const down = new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
+      await roots.act(async () => { viewport.dispatchEvent(down) })
+      assert.equal(down.defaultPrevented, false, JSON.stringify(init))
+    }
+    const canceled = new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+    canceled.preventDefault()
+    await roots.act(async () => { viewport.dispatchEvent(canceled) })
+    assert.equal(focuses, 0)
+    const down = new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+    await roots.act(async () => { viewport.dispatchEvent(down) })
+    assert.equal(down.defaultPrevented, true)
+    assert.equal(focuses, 1)
+    focuses = 0
+  }
+})
+
 test('projection waits for a live window belonging to the selected app', async (t) => {
   const status = Promise.withResolvers<unknown>()
   const connect = Promise.withResolvers<unknown>()
@@ -1377,13 +1447,15 @@ test('projection offers a retry after status and connection failures, then clear
     },
   })
   const { container } = await mount()
-  for (const error of ['status unavailable', 'connection unavailable']) {
+  for (const [error, key] of [['status unavailable', 'Enter'], ['connection unavailable', ' ']] as const) {
     assert.equal(container.querySelector('[role="alert"]')?.textContent, error)
     assert.ok(container.textContent.includes(translate('statusError')))
     const button = container.querySelector('button')
     assert.ok(button)
     assert.equal(button.textContent, translate('actionReconnectApp', { name: 'Finder' }))
-    await roots.act(async () => button.click())
+    const before = attempts
+    await roots.act(async () => activateButton(button, key))
+    assert.equal(attempts, before + 1)
   }
   assert.ok(container.textContent.includes(translate('statusAttaching')))
   await roots.act(async () => retry.resolve(liveWindow()))
