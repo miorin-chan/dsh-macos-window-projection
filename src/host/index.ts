@@ -29,7 +29,9 @@ import {
 } from '../lib/protocol.js'
 import { HelperBridge, type HelperBridgeOptions } from '../lib/helper-bridge.js'
 
-export const inject = ['connection']
+export const inject = ['connection'] satisfies (keyof Context)[]
+
+type PluginContext = Pick<Context, (typeof inject)[number] | 'effect'>
 
 export interface HostConfig {
   readonly enabled?: boolean
@@ -207,7 +209,7 @@ export function createRouteHandlers(bridge: HelperBridge) {
   }
 }
 
-export function apply(ctx: Context, config?: HostConfig, deps: HostRouteDependencies = {}): void {
+export function apply(ctx: PluginContext, config?: HostConfig, deps: HostRouteDependencies = {}): void {
   if (config?.enabled === false) return
 
   const lifetime = new AbortController()

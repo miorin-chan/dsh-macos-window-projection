@@ -39,7 +39,6 @@ import {
 import {
   createSessionFocusBridge,
   KEEP_ALIVE_SOURCE,
-  type SessionFocusContext,
 } from './session-focus-bridge.js'
 import { SidebarPanelActions } from './SidebarPanelActions.js'
 
@@ -121,7 +120,9 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
   }
 }
 
-export const inject = ['locale', 'slots', 'layout']
+export const inject = ['locale', 'slots', 'layout'] satisfies (keyof Context)[]
+
+type PluginContext = Pick<Context, (typeof inject)[number] | 'effect' | 'get'>
 
 export interface ClientApplyOptions {
   readonly storage?: Storage
@@ -166,7 +167,7 @@ function sameAppEntry(left: ConfiguredApp, right: ConfiguredApp): boolean {
     && left.iconDataUrl === right.iconDataUrl
 }
 
-export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
+export function apply(ctx: PluginContext, options: ClientApplyOptions = {}): void {
   const storage = resolveLocalStorage(isStorageLike(options?.storage) ? options.storage : undefined) as Storage | undefined
   const store = createAppStore(storage)
   const preferences = createPreferencesStore(storage)
@@ -274,7 +275,7 @@ export function apply(ctx: Context, options: ClientApplyOptions = {}): void {
       }
     }
 
-    const sessionFocusBridge = createSessionFocusBridge(ctx as SessionFocusContext)
+    const sessionFocusBridge = createSessionFocusBridge(ctx)
     let disposed = false
     let syncGeneration = 0
 
