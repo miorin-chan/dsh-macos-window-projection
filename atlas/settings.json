@@ -4,7 +4,17 @@
   "flags": {
     "platforms": [
       "macos"
-    ]
+    ],
+    "workflowImpact": {
+      "en": "Requires Accessibility permission. Attaching an app positions its window over DSH, shifts focus and the menu bar on hover, and conflicts with native full screen and Stage Manager.",
+      "zh": "需授予「辅助功能」权限；关联后会贴合外部窗口、随光标切换焦点与菜单栏，并与原生全屏和台前调度冲突。",
+      "ja": "「アクセシビリティ」の許可が必要です。関連付けると外部ウィンドウを DSH に重ね、カーソル移動でフォーカスとメニューバーが切り替わり、フルスクリーンやステージマネージャとは競合します。",
+      "de": "Erfordert die Berechtigung „Bedienungshilfen“. Verknüpfte Fenster werden über DSH gelegt, wechseln Fokus und Menüleiste beim Überfahren und vertragen sich nicht mit Vollbild oder Stage Manager.",
+      "es": "Requiere el permiso de Accesibilidad. Al vincular una app, coloca su ventana sobre DSH, cambia el foco y la barra de menús al pasar el cursor y entra en conflicto con pantalla completa y Organizador Visual.",
+      "fr": "Requiert l’autorisation Accessibilité. Associer une app place sa fenêtre sur DSH, bascule le focus et la barre des menus au survol, et entre en conflit avec le plein écran natif et Stage Manager.",
+      "pt": "Requer a permissão de Acessibilidade. Ao vincular um app, posiciona sua janela sobre o DSH, alterna o foco e a barra de menus ao passar o cursor e conflita com tela cheia nativa e Stage Manager.",
+      "ru": "Требуется разрешение «Универсальный доступ». При привязке окно приложения накладывается на DSH, фокус и строка меню переключаются при наведении, возможен конфликт с полным экраном и Stage Manager."
+    }
   },
   "items": [
     {
